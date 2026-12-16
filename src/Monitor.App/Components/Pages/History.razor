@@ -1,117 +1,617 @@
-@page "/history"
+﻿@page "/history"
+@implements IDisposable
 @namespace Monitor.App.Components.Pages
-@inject TimerService TimerService
-@inject IJSRuntime JS
+@inject IRemoteSessionRepository RemoteSessionRepo
+@inject IComputeSessionRepository ComputeRepo
+@inject Infrastructure.Database.DbConnectionFactory Db
+@inject RemoteMonitorService RemoteMonitor
+@inject Services.AdminUnlockSession UnlockSession
+@inject Infrastructure.Config.AppSettings AppSettings
 
-<PageTitle>历史记录 · Monitor</PageTitle>
+<PageTitle>历史记录 · Sentinel</PageTitle>
 
-<div class="page">
+<div class="page page-history">
     <header class="page-header">
-        <div>
-            <h1 class="page-title">历史记录</h1>
-            <p class="page-subtitle">查看、搜索和清理使用记录</p>
+        <h1 class="page-title">历史记录</h1>
+        <div class="history-actions">
+            @if (_history.RemoteCount > 0)
+            {
+                <button type="button" class="btn btn-secondary btn-sm" aria-pressed="@(_batch ? "true" : "false")" @onclick="ToggleBatch">@(_batch ? "完成" : "选择")</button>
+            }
+            @if (_selectedIds.Count > 0)
+            {
+                @if (_confirmBatchDelete)
+                {
+                    <button type="button" class="btn btn-danger btn-sm" @onclick="DeleteSelected">确认删除 @_selectedIds.Count 条</button>
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirmBatchDelete = false">取消</button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-ghost-danger btn-sm" @onclick="BeginBatchDelete">删除选中 @_selectedIds.Count 条</button>
+                }
+            }
+            <button type="button" class="btn btn-secondary btn-sm" @onclick="RefreshHistory" title="刷新" aria-label="刷新"><Icon Name="refresh" Size="15" /></button>
+            <button type="button" class="btn btn-secondary btn-sm" @onclick="ExportHistory" disabled="@(_exportBusy || _history.TotalCount == 0)">
+                <Icon Name="download" Size="16" />@(_exportBusy ? "导出中…" : "导出 CSV")
+            </button>
         </div>
     </header>
 
-    <section class="card toolbar">
-        <div class="toolbar-left">
-            <label class="field" style="width:130px;">
-                <span class="field-label">范围</span>
-                <select class="input" @bind="_filterMode" @bind:after="LoadRecords">
-                    <option value="all">全部</option>
-                    <option value="today">今日</option>
-                    <option value="this month">本月</option>
-                </select>
-            </label>
-            <label class="field" style="width:220px;">
-                <span class="field-label">搜索</span>
-                <input class="input" @bind="_search" @bind:event="oninput" @bind:after="LoadRecords" placeholder="用户名" />
-            </label>
-        </div>
-        <div class="toolbar-right">
-            <span class="badge badge-neutral">@_records.Count 条</span>
-            @if (_selectedIds.Count > 0)
+    <div class="history-tools">
+        <div class="task-seg" role="group" aria-label="记录类型">
+            @foreach (var (kind, label) in Categories)
             {
-                <button class="btn btn-danger btn-sm" @onclick="DeleteSelectedAsync">删除选中 @_selectedIds.Count 条</button>
+                <button type="button" class="task-seg-btn @(_kind == kind ? "is-on" : "")" aria-pressed="@(_kind == kind ? "true" : "false")"
+                        @onclick="() => SetKind(kind)">@label</button>
             }
         </div>
-    </section>
+        <span class="desk-search">
+            <input class="input" type="search" value="@_search" @oninput="OnSearchInput" @onkeydown="OnSearchKey"
+                           aria-label="搜索历史记录" placeholder="成员、设备或项目" />
+            <kbd aria-hidden="true">/</kbd>
+        </span>
+        <select class="input" @bind="_filterMode" @bind:after="ApplyFilters" aria-label="时间范围">
+            <option value="all">全部时间</option>
+            <option value="today">今天</option>
+            <option value="week">近 7 天</option>
+            <option value="this month">本月</option>
+        </select>
+    </div>
+    @if (_toolbarMessage.Length > 0)
+    {
+        <div class="inline-feedback @(_toolbarError ? "is-err" : "is-ok")" role="status">@_toolbarMessage</div>
+    }
 
-    <section class="card" style="padding:0;overflow:hidden">
-        @if (!_records.Any())
-        {
-            <div class="empty-state">没有匹配的使用记录</div>
-        }
-        else
-        {
-            @* CSS grid table: header + rows use same template *@
-            <div class="history-table-header">
-                <span></span>
-                <span>用户</span>
-                <span>时间范围</span>
-                <span>时长</span>
-                <span>操作</span>
-            </div>
-
-            @foreach (var r in _records)
-            {
-                <div class="history-table-row">
-                    <input type="checkbox" checked="@_selectedIds.Contains(r.Id)"
-                           @onchange="() => ToggleSelect(r.Id)" aria-label="选择" />
-                    <div class="row-main">
-                        <div class="avatar">@GetInitial(r.UserName)</div>
-                        <span class="row-title">@r.UserName</span>
+    @if (_history.TotalCount == 0)
+    {
+        <div class="empty-state history-empty">
+            <Icon Name="history" Size="30" />
+            <span>没有符合条件的记录</span>
+            <button type="button" class="btn btn-secondary btn-sm" @onclick="ResetFilters">清除筛选</button>
+        </div>
+    }
+    else
+    {
+        <div class="history-content">
+            <section class="history-feed @(_batch ? "batch" : "")" aria-label="会话列表" @key="(_history.PageIndex, _kind, _filterMode, _appliedSearch)">
+                @for (var i = 0; i < _history.Items.Count; i++)
+                {
+                    var index = i;
+                    var entry = _history.Items[i];
+                    var day = DatePart(entry.Start);
+                    var selected = _current?.Key == entry.Key;
+                    var active = Active(entry);
+                    var title = Title(entry);
+                    var subtitle = Subtitle(entry);
+                    @if (i == 0 || DatePart(_history.Items[i - 1].Start) != day)
+                    {
+                        <div class="history-day"><strong>@DayHeading(day)</strong><time>@day</time></div>
+                    }
+                    <div @key="entry.Key" class="history-entry @(selected ? "is-current" : "")">
+                        @if (_batch && entry.Remote is not null && !active)
+                        {
+                            <input class="history-check" type="checkbox" checked="@_selectedIds.Contains(entry.Id)"
+                                   @onchange="() => ToggleSelect(entry.Id)" aria-label="@($"选择 {entry.Start} 的远程会话")" />
+                        }
+                        <button type="button" class="history-record" @ref="_rowRefs[index]" aria-pressed="@(selected ? "true" : "false")" @onclick="() => SelectEntry(entry)">
+                            <time>@Clock(entry.Start)</time>
+                            @if (entry.Compute is { } task && TaskView.IdeIcon(task.Editor) is { } icon)
+                            {
+                                if (TaskView.IdeIconMasked(task.Editor))
+                                {
+                                    <span class="comp-ide-logo comp-ide-logo-mask" style="@($"--mask:url({icon})")"></span>
+                                }
+                                else
+                                {
+                                    <img class="history-logo" src="@icon" alt="" />
+                                }
+                            }
+                            else
+                            {
+                                <span class="history-symbol"><Icon Name="@(entry.Remote is null ? "chart" : "monitor")" Size="17" /></span>
+                            }
+                            <span class="history-identity">
+                                <strong title="@title">@title</strong>
+                                <small title="@subtitle">@subtitle</small>
+                            </span>
+                            <span class="history-state @(active ? "is-live" : "")">@StateText(entry)</span>
+                            <span class="history-dur">@Fmt(Seconds(entry))</span>
+                        </button>
                     </div>
-                    <div>
-                        <div class="history-time">@GetTimeRange(r.StartTime, r.EndTime)</div>
-                        <div class="duration-track">
-                            <div class="duration-fill" style="width:@GetDurationPercent(r.DurationSeconds)"></div>
+                }
+            </section>
+
+            <section class="history-inspector" aria-label="所选记录详情" @key="_current?.Key">
+                @if (_current is { } item)
+                {
+                    <div class="history-caption">
+                        <span>@(item.Remote is null ? "计算任务" : "远控会话")</span>
+                        <span class="history-state @(Active(item) ? "is-live" : "")">@StateText(item)</span>
+                    </div>
+                    <h2>@Title(item)</h2>
+                    <div class="history-elapsed">@Fmt(Seconds(item))</div>
+                    <div class="history-sub">@DatePart(item.Start) · @(item.Remote is null ? "运行时长" : "连接时长")</div>
+                    <dl>
+                        @if (item.Remote is { } remote)
+                        {
+                            @if (string.IsNullOrWhiteSpace(remote.OperatorName))
+                            {
+                                <dt>使用人</dt><dd>@RemoteName(remote)</dd>
+                            }
+                            <dt>控制设备</dt><dd>@DeviceLabel(remote)</dd>
+                            <dt>远控工具</dt><dd>@remote.RemoteType</dd>
+                            @if ((remote.ConfirmedDeviceId ?? remote.PeerDeviceId) is { Length: > 0 } deviceId)
+                            {
+                                <dt>设备标识</dt><dd>@MaskedId(deviceId)</dd>
+                            }
+                            <dt>归属方式</dt><dd>@SourceLabel(remote)</dd>
+                        }
+                        else if (item.Compute is { } compute)
+                        {
+                            <dt>使用人</dt><dd>@AttrText(compute)</dd>
+                            <dt>运行环境</dt><dd>@TaskView.IdeText(compute.Editor)</dd>
+                            <dt>项目</dt><dd>@TaskView.ProjectText(compute.Project)</dd>
+                            <dt>主要进程</dt><dd>@(string.IsNullOrEmpty(compute.TopProcess) ? "未知" : compute.TopProcess)</dd>
+                            <dt>进程数</dt><dd>@compute.ProcessCount</dd>
+                        }
+                    </dl>
+                    <h3>时间线</h3>
+                    <div class="history-event"><span>@(item.Remote is null ? "任务启动" : "远控连接")</span><time>@Clock(item.Start)</time></div>
+                    @if (!Active(item))
+                    {
+                        <div class="history-event">
+                            <span>@(item.Remote is null ? "任务结束" : EndReasonLabel(item.Remote.EndReason) ?? "远控断开")</span>
+                            <time>@(DatePart(item.Start) == DatePart(item.End!) ? Clock(item.End!) : item.End)</time>
                         </div>
-                    </div>
-                    <span class="row-meta" style="margin:0">@TimerService.FormatDuration(r.DurationSeconds)</span>
-                    <button class="btn btn-ghost btn-sm critical-action"
-                            @onclick="() => DeleteRecordAsync(r.Id, r.UserName)">删除</button>
-                </div>
-            }
+                    }
+                    else
+                    {
+                        <div class="history-event"><span>@StateText(item)</span><time>@_loadedAt.ToString("HH:mm:ss")</time></div>
+                    }
+
+                    @if (item.Remote is { } r)
+                    {
+                        @if (_rowFeedbackId == r.Id && _rowMessage.Length > 0)
+                        {
+                            <div class="inline-feedback is-err" role="status">@_rowMessage</div>
+                        }
+                        <div class="history-actions">
+                            @if (_confirmDelete == r.Id)
+                            {
+                                <button type="button" class="btn btn-danger btn-sm" @onclick="() => DeleteRecord(r.Id)">确认删除</button>
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirmDelete = null">取消</button>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => StartOperatorEdit(r)">@(string.IsNullOrWhiteSpace(r.OperatorName) ? "补记归属" : "更正归属")</button>
+                                @if (!IsOngoing(r))
+                                {
+                                    <button type="button" class="btn btn-ghost-danger btn-sm" @onclick="() => BeginDelete(r.Id)">删除记录</button>
+                                }
+                            }
+                        </div>
+                    }
+                }
+                else
+                {
+                    <div class="empty-state">请选择一条记录</div>
+                }
+            </section>
+        </div>
+    }
+    <footer class="history-foot">
+        <span>共 @_history.TotalCount 条　·　远控 @_history.RemoteCount 条　·　计算 @(_history.TotalCount - _history.RemoteCount) 条</span>
+        @if (_history.TotalCount > PageSize)
+        {
+            <div class="history-actions" aria-label="历史记录分页">
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@(_history.PageIndex == 0)" @onclick="() => ChangePage(_history.PageIndex - 1)">上一页</button>
+                <span>第 @(_history.PageIndex + 1) / @PageCount 页</span>
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@(_history.PageIndex + 1 >= PageCount)" @onclick="() => ChangePage(_history.PageIndex + 1)">下一页</button>
+            </div>
         }
-    </section>
+    </footer>
+    @if (_editingRemote is { } editRemote)
+    {
+        <div class="desk-modal-mask" @onclick="CloseOperatorEdit" @onkeydown="OnEditModalKey">
+            <section class="desk-modal" role="dialog" aria-modal="true" aria-labelledby="hist-owner-title" tabindex="-1" @onclick:stopPropagation>
+                <div class="desk-modal-head">
+                    <h2 id="hist-owner-title">更正远控归属</h2>
+                    <button type="button" class="desk-icon" aria-label="关闭" @onclick="CloseOperatorEdit">×</button>
+                </div>
+                <p>仅更新此条记录，不影响设备绑定。</p>
+                <dl>
+                    <dt>设备</dt><dd>@DeviceLabel(editRemote)</dd>
+                    <dt>开始时间</dt><dd>@editRemote.StartTime</dd>
+                </dl>
+                <form @onsubmit="SaveOperator" @onsubmit:preventDefault>
+                    <div class="field">
+                        <span class="field-label">使用人</span>
+                        <MemberPicker Names="@AppSettings.MemberRoster.OrderBy(name => name, StringComparer.CurrentCulture)" @bind-Value="_operatorName" Placeholder="请选择成员" Disabled="@(AppSettings.MemberRoster.Length == 0)" />
+                    </div>
+                    @if (AppSettings.MemberRoster.Length == 0)
+                    {
+                        <p>请先在「成员与设备」添加成员。</p>
+                    }
+                    @if (_editError.Length > 0)
+                    {
+                        <div class="inline-feedback is-err" role="alert">@_editError</div>
+                    }
+                    <div class="desk-modal-foot">
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="CloseOperatorEdit">取消</button>
+                        <button type="submit" class="btn btn-primary btn-sm" disabled="@string.IsNullOrEmpty(_operatorName)">保存</button>
+                    </div>
+                </form>
+            </section>
+        </div>
+    }
 </div>
 
 @code {
-    private List<UseHistoryItem> _records = new();
+    [SupplyParameterFromQuery(Name = "member")] public string? Member { get; set; }
+    [SupplyParameterFromQuery(Name = "session")] public string? SessionId { get; set; }
+
+    private static readonly (HistoryQuery.Kind, string)[] Categories =
+        [(HistoryQuery.Kind.All, "全部"), (HistoryQuery.Kind.Remote, "远程控制"), (HistoryQuery.Kind.Compute, "计算任务")];
+    private const int PageSize = 30;
+    private readonly ElementReference[] _rowRefs = new ElementReference[PageSize];
+    private readonly HashSet<int> _selectedIds = new();
+    private bool _batch;
+    private HistoryQuery.TimelinePage _history = new([], 0, 0, 0);
+    private HistoryQuery.Entry? _current;
+    private HistoryQuery.Kind _kind;
+    private int PageCount => (_history.TotalCount + PageSize - 1) / PageSize;
+    private int _focusIndex = -1;
+    private int _searchRevision;
+    private DateTime _loadedAt;
     private string _filterMode = "all";
     private string _search = "";
-    private HashSet<int> _selectedIds = new();
+    private string _appliedSearch = "";
 
-    protected override void OnInitialized() => LoadRecords();
+    private int? _editingSession;
+    private RemoteSession? _editingRemote;
+    private string _operatorName = "";
+    private string _toolbarMessage = "";
+    private bool _toolbarError;
+    private int? _rowFeedbackId;
+    private string _rowMessage = "";
+    private string _editError = "";
+    private int? _confirmDelete;
+    private bool _confirmBatchDelete;
+    private bool _exportBusy;
 
-    private void LoadRecords()
+    protected override void OnParametersSet()
     {
-        _records = TimerService.GetHistory(_filterMode, _search);
-        _selectedIds.RemoveWhere(id => !_records.Any(r => r.Id == id));
+        _search = Member ?? "";
+        _kind = string.IsNullOrWhiteSpace(_search) && string.IsNullOrEmpty(SessionId)
+            ? HistoryQuery.Kind.All : HistoryQuery.Kind.Remote;
+        _filterMode = "all";
+        _toolbarMessage = "";
+        _selectedIds.Clear();
+        _current = null;
+        LoadAll(0, int.TryParse(SessionId, out var id) ? id : null);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusIndex < 0) return;
+        var index = _focusIndex;
+        _focusIndex = -1;
+        await _rowRefs[index].FocusAsync();
+    }
+
+    private void LoadAll(int? page = null, int? focusRemote = null)
+    {
+        _searchRevision++;
+        _appliedSearch = _search;
+        using var db = Db.CreateConnection();
+        _history = HistoryQuery.Timeline(db, _kind, _filterMode, _appliedSearch, page ?? _history.PageIndex, PageSize, focusRemote);
+        if (_history.RemoteCount == 0) _batch = false;
+        _loadedAt = DateTime.Now;
+        _selectedIds.RemoveWhere(id => !_history.Items.Any(t => t.Remote?.Id == id && !Active(t)));
+        _editingSession = _confirmDelete = null;
+        _editingRemote = null;
+        _confirmBatchDelete = false;
+        _focusIndex = -1;
+        if (focusRemote.HasValue)
+        {
+            _focusIndex = _history.Items.FindIndex(t => t.Remote?.Id == focusRemote);
+            _current = _focusIndex >= 0 ? _history.Items[_focusIndex] : null;
+            if (_current is null)
+            {
+                _toolbarError = true;
+                _toolbarMessage = "未找到指定的远控会话，请检查筛选条件或刷新记录。";
+            }
+        }
+        else
+        {
+            _current = _history.Items.FirstOrDefault(t => t.Key == _current?.Key) ?? _history.Items.FirstOrDefault();
+        }
+    }
+
+    private void SelectEntry(HistoryQuery.Entry entry)
+    {
+        if (entry.Key == _current?.Key) return;
+        _editingSession = _confirmDelete = null;
+        _editingRemote = null;
+        _confirmBatchDelete = false;
+        _rowMessage = "";
+        _current = entry;
+    }
+
+    private void RefreshHistory()
+    {
+        LoadAll();
+        _toolbarError = false;
+        _toolbarMessage = "已刷新历史记录。";
+    }
+
+    private void SetKind(HistoryQuery.Kind kind)
+    {
+        if (_kind == kind) return;
+        _kind = kind;
+        ApplyFilters();
+    }
+
+    private void ResetFilters()
+    {
+        _kind = HistoryQuery.Kind.All;
+        _search = "";
+        _filterMode = "all";
+        ApplyFilters();
+    }
+
+    private void ApplyFilters() => ChangePage(0);
+
+    private void ChangePage(int page)
+    {
+        _toolbarMessage = _rowMessage = "";
+        _selectedIds.Clear();
+        _current = null;
+        LoadAll(page);
+    }
+
+    // 输入时保留当前结果，最后一次按键 300ms 后再查询。换页或离开时旧任务失效。
+    private async Task OnSearchInput(ChangeEventArgs e)
+    {
+        _search = e.Value?.ToString() ?? "";
+        var revision = ++_searchRevision;
+        await Task.Delay(300);
+        if (revision == _searchRevision) ApplyFilters();
+    }
+
+    private void OnSearchKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") _search = "";
+        if (e.Key is "Escape" or "Enter") ApplyFilters();
+    }
+
+    public void Dispose() => _searchRevision++;
+
+    private static string DatePart(string time) => time.Length < 10 ? time : time[..10];
+    private static string Clock(string time) => time.Length < 19 ? time : time[11..19];
+    private static string DayHeading(string day)
+    {
+        if (!DateTime.TryParse(day, out var date)) return "日期";
+        if (date.Date == DateTime.Today) return "今天";
+        if (date.Date == DateTime.Today.AddDays(-1)) return "昨天";
+        return date.ToString("dddd", System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));
+    }
+
+    private static bool Active(HistoryQuery.Entry e) => e.Remote is { } r ? IsOngoing(r) : e.Compute!.IsActive || string.IsNullOrEmpty(e.End);
+    private static int Seconds(HistoryQuery.Entry e) => e.Remote is { } r ? Duration(r) : ComputeDuration(e.Compute!);
+    private static string StateText(HistoryQuery.Entry e) => e.Remote is not null
+        ? (Active(e) ? "远控中" : "已断开") : (Active(e) ? "计算中" : "已结束");
+
+    private static string RemoteName(RemoteSession r) => !string.IsNullOrWhiteSpace(r.OperatorName)
+        ? r.OperatorName : string.IsNullOrWhiteSpace(r.ConfirmedDeviceId) ? "使用人未识别" : "设备未绑定";
+    private static string MaskedId(string id) => id.StartsWith("name:", StringComparison.OrdinalIgnoreCase)
+        ? "按设备名识别" : id.Length <= 4 ? "已隐藏" : "…" + id[^Math.Min(4, id.Length / 2)..];
+    private static string DeviceLabel(RemoteSession r)
+    {
+        var name = r.PeerDeviceName?.Trim();
+        if (!string.IsNullOrEmpty(name) && !name.Equals(r.PeerDeviceId, StringComparison.OrdinalIgnoreCase)
+            && !name.Equals(r.ConfirmedDeviceId, StringComparison.OrdinalIgnoreCase)) return name;
+        return "设备未知";
+    }
+    private static string SourceLabel(RemoteSession r) => r.OperatorSource switch
+    {
+        "auto" => "自动识别",
+        "manual" => "人工确认",
+        _ => "未登记"
+    };
+    private static string Title(HistoryQuery.Entry e) => e.Remote is { } r ? RemoteName(r)
+        : string.IsNullOrWhiteSpace(e.Compute!.TopProcess) ? "计算任务" : e.Compute.TopProcess;
+    private static string Subtitle(HistoryQuery.Entry e) => e.Remote is { } r
+        ? $"{r.RemoteType} · {DeviceLabel(r)}"
+        : $"{TaskView.IdeText(e.Compute!.Editor)} · {TaskView.ProjectText(e.Compute.Project)} · {AttrText(e.Compute)}";
+
+    private static int ComputeDuration(ComputeSession c)
+    {
+        if ((c.IsActive || string.IsNullOrEmpty(c.EndTime)) && DateTime.TryParse(c.StartTime, out var st))
+            return Math.Max(0, (int)(DateTime.Now - st).TotalSeconds);
+        return Math.Max(0, c.DurationSeconds);
+    }
+
+    /// <summary>计算任务的归属文案：远程要落到具体的人或设备，本机要落到本机用户名。</summary>
+    private static string AttrText(ComputeSession c)
+    {
+        var who = string.IsNullOrWhiteSpace(c.OperatorName) ? c.PeerDeviceName : c.OperatorName;
+        return TaskView.WhoText(c.Attribution, who, Environment.UserName);
+    }
+
+    private void ToggleBatch()
+    {
+        _batch = !_batch;
+        _selectedIds.Clear();
+        _confirmBatchDelete = false;
     }
 
     private void ToggleSelect(int id)
-    { if (!_selectedIds.Remove(id)) _selectedIds.Add(id); }
-
-    private async Task DeleteRecordAsync(int id, string userName)
     {
-        if (!await JS.InvokeAsync<bool>("confirm", $"确定删除 {userName} 的这条使用记录吗？")) return;
-        TimerService.DeleteRecord(id); LoadRecords();
+        _confirmBatchDelete = false;
+        if (!_selectedIds.Remove(id)) _selectedIds.Add(id);
     }
 
-    private async Task DeleteSelectedAsync()
+    private bool EnsureAuthorized()
     {
-        if (!await JS.InvokeAsync<bool>("confirm", $"确定删除选中的 {_selectedIds.Count} 条使用记录吗？")) return;
-        TimerService.DeleteRecords(_selectedIds.ToList()); _selectedIds.Clear(); LoadRecords();
+        if (UnlockSession.IsUnlocked(AppSettings)) return true;
+        UnlockSession.Lock();
+        return false;
     }
 
-    private string GetDurationPercent(int seconds)
+    private async Task ExportHistory()
     {
-        var max = Math.Max(_records.Select(r => r.DurationSeconds).DefaultIfEmpty(1).Max(), 1);
-        return Math.Clamp(seconds / (double)max * 100, 6, 100).ToString("F0") + "%";
+        if (_exportBusy || !EnsureAuthorized()) return;
+        _exportBusy = true;
+        _toolbarMessage = "";
+        var filter = _filterMode;
+        var search = _search;
+        var kind = _kind;
+        try
+        {
+            var saved = await Ui.CsvExport.SaveAsync($"Sentinel-历史记录-{DateTime.Now:yyyyMMdd}.csv",
+                ["记录类型", "开始时间", "结束时间", "时长（秒）", "使用人", "工具", "进程", "编辑器", "项目"],
+                () =>
+                {
+                    List<RemoteSession> remote = kind == HistoryQuery.Kind.Compute ? [] : RemoteSessionRepo.GetRemoteHistoryPage(filter, search, 0, int.MaxValue).Items;
+                    List<ComputeSession> compute = kind == HistoryQuery.Kind.Remote ? [] : ComputeRepo.GetComputeHistoryPage(filter, search, 0, int.MaxValue).Items;
+                    return remote.Select(r => new string?[]
+                    {
+                        "远程", r.StartTime, r.EndTime, Duration(r).ToString(), r.OperatorName, r.RemoteType, null, null, null
+                    }).Concat(compute.Select(c => new string?[]
+                    {
+                        "计算", c.StartTime, c.EndTime, ComputeDuration(c).ToString(), AttrText(c), null, c.TopProcess, c.Editor, c.Project
+                    })).OrderByDescending(row => row[1], StringComparer.Ordinal);
+                }, EnsureAuthorized);
+            if (saved)
+            {
+                _toolbarError = false;
+                _toolbarMessage = "已导出历史记录 CSV。";
+            }
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            Serilog.Log.Warning(ex, "Could not export Sentinel session history");
+            _toolbarError = true;
+            _toolbarMessage = "导出失败，请检查数据和目标目录。";
+        }
+        finally { _exportBusy = false; }
     }
-    private static string GetInitial(string value) => string.IsNullOrWhiteSpace(value) ? "?" : value.Trim()[0].ToString();
-    private static string GetTimeRange(string start, string end) => $"{FormatTime(start)} - {FormatTime(end)}";
-    private static string FormatTime(string value) => value.Length >= 16 ? value.Substring(5, 11) : value;
+
+    private void StartOperatorEdit(RemoteSession session)
+    {
+        _confirmDelete = null;
+        _confirmBatchDelete = false;
+        _rowMessage = _editError = "";
+        _editingSession = session.Id;
+        _editingRemote = session;
+        _operatorName = AppSettings.FindRosterMember(session.OperatorName) ?? "";
+    }
+
+    private void CloseOperatorEdit()
+    {
+        _editingSession = null;
+        _editingRemote = null;
+        _editError = "";
+    }
+
+    private void OnEditModalKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") CloseOperatorEdit();
+    }
+
+    private void SaveOperator()
+    {
+        if (!EnsureAuthorized() || _editingSession is not { } id) return;
+        if (!RemoteMonitor.TryCorrectSessionOperator(id, _operatorName, out var error))
+        {
+            _editError = error;
+            return;
+        }
+
+        LoadAll();
+        _toolbarError = false;
+        _toolbarMessage = "已保存本次会话的使用人。";
+    }
+
+    private void BeginDelete(int id)
+    {
+        _confirmBatchDelete = false;
+        _rowMessage = "";
+        _confirmDelete = id;
+    }
+
+    private void BeginBatchDelete()
+    {
+        _confirmDelete = null;
+        _toolbarMessage = "";
+        _confirmBatchDelete = true;
+    }
+
+    private void DeleteRecord(int id)
+    {
+        if (_confirmDelete != id || !EnsureAuthorized()) return;
+        _confirmDelete = null;
+        try
+        {
+            RemoteSessionRepo.DeleteRemoteSession(id);
+            if (_editingSession == id) _editingSession = null;
+            LoadAll();
+            _toolbarError = false;
+            _toolbarMessage = "已删除远程会话记录。";
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException ex)
+        {
+            Serilog.Log.Warning(ex, "Could not delete a Sentinel remote session");
+            _rowFeedbackId = id;
+            _rowMessage = "删除失败，请检查数据库并重试。";
+        }
+    }
+
+    private void DeleteSelected()
+    {
+        if (!_confirmBatchDelete || !EnsureAuthorized()) return;
+        _confirmBatchDelete = false;
+        try
+        {
+            var deleted = RemoteSessionRepo.DeleteRemoteSessions(_selectedIds.ToList());
+            if (_editingSession is { } id && _selectedIds.Contains(id)) _editingSession = null;
+            _selectedIds.Clear();
+            LoadAll();
+            _toolbarError = false;
+            _toolbarMessage = $"已删除 {deleted} 条远程会话记录。";
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException ex)
+        {
+            Serilog.Log.Warning(ex, "Could not delete selected Sentinel remote sessions");
+            _toolbarError = true;
+            _toolbarMessage = "删除失败，请检查数据库并重试。";
+        }
+    }
+
+    private static bool IsOngoing(RemoteSession s) => s.IsActive || string.IsNullOrEmpty(s.EndTime);
+
+    private static int Duration(RemoteSession s)
+    {
+        if (IsOngoing(s) && DateTime.TryParse(s.StartTime, out var st))
+            return Math.Max(0, (int)(DateTime.Now - st).TotalSeconds);
+        return Math.Max(0, s.DurationSeconds);
+    }
+
+    private static string Fmt(int seconds)
+    {
+        var v = Math.Max(0, seconds);
+        var h = v / 3600; var m = (v % 3600) / 60; var s = v % 60;
+        return $"{h:D2}:{m:D2}:{s:D2}";
+    }
+
+    private static string? EndReasonLabel(string? reason) => reason switch
+    {
+        "tool_changed" => "工具切换",
+        "controller_changed" => "切换连接设备",
+        "app_restarted" => "重启补齐",
+        "monitor_disabled" => "监测关闭",
+        "app_exit" => "程序退出",
+        _ => null
+    };
 }

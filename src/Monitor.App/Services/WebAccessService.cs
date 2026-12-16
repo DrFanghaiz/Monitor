@@ -11,7 +11,7 @@ public class WebAccessService
     private static readonly TimeSpan FailWindow = TimeSpan.FromMinutes(10);
 
     private readonly AppSettings _settings;
-    private readonly ConcurrentDictionary<string, DateTime> _tokens = new();
+    private readonly ConcurrentDictionary<string, (DateTime Issued, string PasswordHash)> _tokens = new();
     private readonly ConcurrentDictionary<string, FailState> _loginFailures = new();
     private readonly ConcurrentDictionary<string, FailState> _registrationFailures = new();
 
@@ -23,11 +23,12 @@ public class WebAccessService
         if (IsLocked(_loginFailures, ip))
             return null;
 
-        if (Infrastructure.Security.PasswordManager.CheckWebPassword(_settings, password))
+        var hash = _settings.AdminPasswordHash;
+        if (!string.IsNullOrEmpty(hash) && Infrastructure.Security.PasswordManager.VerifyPassword(password, hash))
         {
             _loginFailures.TryRemove(ip, out _);
             var token = Guid.NewGuid().ToString();
-            _tokens[token] = DateTime.UtcNow;
+            _tokens[token] = (DateTime.UtcNow, hash);
             return token;
         }
 
@@ -42,14 +43,14 @@ public class WebAccessService
         var now = DateTime.UtcNow;
         foreach (var kv in _tokens)
         {
-            if (now - kv.Value > TokenLifetime)
+            if (now - kv.Value.Issued > TokenLifetime || kv.Value.PasswordHash != _settings.AdminPasswordHash)
                 _tokens.TryRemove(kv.Key, out _);
         }
 
         if (!_tokens.TryGetValue(token, out var issued))
             return false;
 
-        if (now - issued > TokenLifetime)
+        if (now - issued.Issued > TokenLifetime || issued.PasswordHash != _settings.AdminPasswordHash)
         {
             _tokens.TryRemove(token, out _);
             return false;

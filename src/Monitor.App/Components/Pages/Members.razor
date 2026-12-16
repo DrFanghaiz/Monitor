@@ -1,0 +1,658 @@
+@page "/members"
+@namespace Monitor.App.Components.Pages
+@inject Infrastructure.Config.AppSettings AppSettings
+@inject Services.RemoteMonitorService RemoteMonitorService
+@inject Services.AdminUnlockSession UnlockSession
+@using Monitor.App.Infrastructure.Config
+@using Monitor.App.Infrastructure.System
+@using Monitor.App.Models
+@inject Services.TunnelService TunnelService
+@inject StatusService StatusService
+@implements IDisposable
+
+<PageTitle>成员与设备 · Sentinel</PageTitle>
+
+@{
+    var visible = _entries.Where(e => e.Pending == _pending && e.Search.Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+    var selected = visible.FirstOrDefault(e => e.Key == _selected) ?? visible.FirstOrDefault();
+    var detailDevice = selected == null ? null
+        : selected.Pending ? selected.Devices.FirstOrDefault()
+        : (_detailDeviceKey != null ? selected.Devices.FirstOrDefault(d => d.Key == _detailDeviceKey) : null);
+}
+
+<div class="page members-page" inert="@ModalOpen" @onkeydown="OnPageKey">
+    <header class="page-header">
+        <div class="mb-title">
+            <h1 class="page-title">成员与设备</h1>
+            <span>@_roster.Length 位成员 · @_bindingCount 台已绑定</span>
+            @if (_message.Length > 0)
+            {
+                <span class="head-toast @(_messageError ? "is-err" : "is-ok")" role="status">@_message</span>
+            }
+        </div>
+        <div class="head-right">
+            @if (AppSettings.WebServerEnabled)
+            {
+                <a class="btn btn-secondary btn-sm" href="@DeviceAdminUrl" target="_blank" rel="noopener">网页管理 <Icon Name="external-link" Size="14" /></a>
+            }
+            <button type="button" class="btn btn-primary" @onclick="StartAdding"><Icon Name="plus" Size="16" /> 添加成员</button>
+        </div>
+    </header>
+    <div class="mb-tools">
+        <div class="task-seg" role="group" aria-label="设备管理范围">
+            <button type="button" aria-pressed="@Pressed(!_pending)" @onclick="() => SwitchTab(false)">成员名单</button>
+            <button type="button" aria-pressed="@Pressed(_pending)" @onclick="() => SwitchTab(true)">待绑定设备 @_pendingCount</button>
+        </div>
+        <span class="desk-search">
+            <input type="search" class="input" aria-label="搜索成员或设备" placeholder="搜索成员或设备" @bind="_query" @bind:event="oninput" @bind:after="ClearDetailOnFilter" />
+            <kbd aria-hidden="true">/</kbd>
+        </span>
+        <button type="button" class="btn btn-secondary" @onclick="Refresh" title="刷新" aria-label="刷新"><Icon Name="refresh" Size="15" /></button>
+    </div>
+
+    <div class="mb-split">
+        <section class="mb-list" aria-label="@(_pending ? "待绑定设备" : "成员名单")">
+            @foreach (var entry in visible)
+            {
+                <button type="button" class="mb-entry" aria-pressed="@Pressed(entry == selected)" @key="entry.Key" @onclick="() => SelectEntry(entry.Key)">
+                    @Avatar(entry)
+                    <span class="mb-name">
+                        <strong title="@entry.Name">@entry.Name</strong>
+                        <small>@entry.Subtitle</small>
+                    </span>
+                    @if (!entry.Pending && IsUsing(entry.Name))
+                    {
+                        <i class="mb-live" title="正在远控"></i>
+                    }
+                </button>
+            }
+            @if (visible.Count == 0)
+            {
+                <div class="mb-empty">@(!string.IsNullOrWhiteSpace(_query) ? "未找到匹配项" : _pending ? "暂无待绑定设备" : "暂无成员")</div>
+            }
+        </section>
+        <section class="mb-profile" @key="@($"{selected?.Key}:{detailDevice?.Key}")" aria-label="成员与设备详情">
+            @if (selected != null && detailDevice != null)
+            {
+                var devLogs = _recent.Where(s => SessionKey(s) == detailDevice.Key).Take(3).ToList();
+                var isBound = !detailDevice.Pending && detailDevice.Binding != null;
+                var inRoster = isBound && _roster.Contains(detailDevice.Binding!.MemberName, StringComparer.OrdinalIgnoreCase);
+                <div class="dev-detail @_detailMotion">
+                    @if (!selected.Pending)
+                    {
+                        <div class="sub-bar">
+                            <button type="button" class="btn btn-secondary btn-sm back-btn" @onclick="BackToMember">
+                                <Icon Name="left" Size="15" /> 返回 @selected.Name
+                            </button>
+                            <div class="crumbs" aria-label="层级路径">
+                                <span>@selected.Name</span><span>/</span><strong>@detailDevice.Label</strong>
+                            </div>
+                        </div>
+                    }
+                    <div class="dev-hero">
+                        <span class="mb-icon"><Icon Name="@detailDevice.IconName" Size="21" /></span>
+                        <div class="mb-name">
+                            <h2>@detailDevice.Label</h2>
+                            <div class="dev-sub">
+                                <span class="dev-pill">@ToolLabel(detailDevice.Tool)</span>
+                                @if (!isBound)
+                                {
+                                    <span class="dev-pill warn">待绑定</span>
+                                }
+                                else if (detailDevice.Legacy)
+                                {
+                                    <span class="dev-pill warn">待复核 · @detailDevice.Binding!.MemberName</span>
+                                }
+                                else if (inRoster)
+                                {
+                                    <span class="dev-pill ok">已绑定 · @detailDevice.Binding!.MemberName</span>
+                                }
+                                else
+                                {
+                                    <span class="dev-pill warn">已暂停 · @detailDevice.Binding!.MemberName</span>
+                                }
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="dev-strip">
+                        <div class="dev-cell"><span>设备标识</span><b>@detailDevice.MaskedId</b></div>
+                        <div class="dev-cell"><span>设备平台</span><b>@(detailDevice.Platform ?? "未知")</b></div>
+                        <div class="dev-cell"><span>最近远控</span><b>@(detailDevice.LastSeen ?? "暂无近期记录")</b></div>
+                    </div>
+
+                    @if (detailDevice.Note.Length > 0 || detailDevice.Hint.Length > 0)
+                    {
+                        <div class="dev-extra">
+                            @if (detailDevice.Note.Length > 0) { <span>@detailDevice.Note</span> }
+                            @if (detailDevice.Hint.Length > 0) { <span>来源：@detailDevice.Hint</span> }
+                        </div>
+                    }
+
+                    <div class="dev-bind">
+                        <div class="dev-bind-head">
+                            <strong>@(detailDevice.Pending ? "绑定成员" : detailDevice.Legacy ? "确认绑定" : "更改绑定")</strong>
+                            <small>影响后续自动识别</small>
+                        </div>
+                        @if (_roster.Length == 0)
+                        {
+                            <span class="dev-bind-note">请先添加成员</span>
+                        }
+                        else if (detailDevice.LastSeen != null)
+                        {
+                            <div class="dev-bind-ctrl">
+                                <MemberPicker Names="_roster" @bind-Value="_targetMember" Placeholder="请选择成员" />
+                                <button type="button" class="btn btn-primary btn-sm"
+                                        disabled="@(string.IsNullOrWhiteSpace(_targetMember) || (!detailDevice.Pending && !detailDevice.Legacy && string.Equals(_targetMember, detailDevice.Binding?.MemberName, StringComparison.OrdinalIgnoreCase)))"
+                                        @onclick="() => SaveBinding(detailDevice, false)">
+                                    @(detailDevice.Pending ? "确认绑定" : detailDevice.Legacy ? "确认" : "保存")
+                                </button>
+                            </div>
+                        }
+                        else
+                        {
+                            <span class="dev-bind-note">最近 200 条会话中无确认记录，暂无法更改绑定</span>
+                        }
+                    </div>
+
+                    @if (_detailError.Length > 0)
+                    {
+                        <div class="inline-feedback is-err" role="alert">@_detailError</div>
+                    }
+
+                    <div class="mb-history">
+                        <h3>近期远控</h3>
+                        @if (devLogs.Count > 0)
+                        {
+                            <a href="@DeviceHistoryUrl(selected, devLogs[0].Id)">查看全部 <Icon Name="right" Size="14" /></a>
+                        }
+                    </div>
+                    @if (devLogs.Count == 0)
+                    {
+                        <div class="mb-empty dev-empty">暂无此设备的近期会话</div>
+                    }
+                    else
+                    {
+                        <div class="mb-record mb-columns"><span>开始时间</span><span>使用人</span><span>时长</span></div>
+                        @foreach (var record in devLogs)
+                        {
+                            var who = string.IsNullOrWhiteSpace(record.OperatorName) ? "待确认" : record.OperatorName;
+                            <a href="@DeviceHistoryUrl(selected, record.Id)" class="mb-record dev-record" @key="record.Id">
+                                <time title="@record.StartTime">@TimeLabel(record.StartTime, true)</time>
+                                <span title="@who">@who</span>
+                                <span class="@(IsCurrent(record) ? "mb-online" : "")">@(IsCurrent(record) ? "远控中" : record.IsActive ? "待更新" : TaskView.DurText(record.DurationSeconds))</span>
+                                <Icon Name="right" Size="14" />
+                            </a>
+                        }
+                    }
+
+                    @if (isBound)
+                    {
+                        <div class="p-danger-zone dev-danger">
+                            <div>
+                                <strong>解除绑定</strong>
+                                <small>@(_confirmDeviceRemoval
+                                    ? $"确认解除与「{detailDevice.Binding!.MemberName}」的绑定？历史记录保留，下次连接将进入待绑定列表。"
+                                    : "停止自动识别该设备，保留历史记录。")</small>
+                            </div>
+                            <div class="mb-actions">
+                                @if (_confirmDeviceRemoval)
+                                {
+                                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirmDeviceRemoval = false">取消</button>
+                                    <button type="button" class="btn btn-danger btn-sm" @onclick="() => SaveBinding(detailDevice, true)">确认解除</button>
+                                }
+                                else
+                                {
+                                    <button type="button" class="btn btn-danger-outline btn-sm" @onclick="() => { _confirmDeviceRemoval = true; _detailError = string.Empty; }">解除绑定</button>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+            else if (selected != null)
+            {
+                var recent = _recent.Where(s => string.Equals(s.OperatorName?.Trim(), selected.Name, StringComparison.OrdinalIgnoreCase)).Take(5).ToList();
+                var active = IsUsing(selected.Name);
+                <div class="@_detailMotion">
+                    <div class="mb-person">
+                        @Avatar(selected)
+                        <div class="mb-name">
+                            <h2>@selected.Name</h2>
+                            <small>@(!selected.Registered ? "未列入登记名单，自动识别已暂停" :
+                                active ? $"正在通过 {_live.Tool ?? "远程工具"} 使用本机" :
+                                recent.Count > 0 ? $"最近远控　{TimeLabel(recent[0].StartTime)}" : "近期无远控记录")</small>
+                        </div>
+                        @if (selected.Registered)
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => StartRemoval(selected.Name)">移出名单</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => ChangeRoster(selected.Name, true)">重新加入名单</button>
+                        }
+                    </div>
+                    <h3>已绑定设备　@selected.Devices.Count</h3>
+                    <div class="mb-devices">
+                        @foreach (var device in selected.Devices)
+                        {
+                            <button type="button" class="mb-device dev-entry" @key="device.Key" @onclick="() => OpenDevice(device)">
+                                <span class="mb-icon"><Icon Name="@device.IconName" Size="21" /></span>
+                                <span class="mb-name">
+                                    <strong title="@device.Label">@device.Label</strong>
+                                    <small title="@device.Hint">@device.Subtitle</small>
+                                    @if (device.Note.Length > 0)
+                                    {
+                                        <small class="mb-note">@device.Note</small>
+                                    }
+                                </span>
+                                <span class="mb-last">最近远控<small>@(device.LastSeen ?? "暂无近期记录")</small></span>
+                                <span class="dev-go" aria-hidden="true"><Icon Name="right" Size="15" /></span>
+                            </button>
+                        }
+                        @if (selected.Devices.Count == 0)
+                        {
+                            <div class="mb-device"><small>尚未绑定设备</small><button type="button" class="mb-link" @onclick="() => SwitchTab(true)">查看待绑定设备</button></div>
+                        }
+                    </div>
+                    <div class="mb-history">
+                        <h3>最近远控</h3>
+                        <a href="@HistoryUrl(selected)">查看历史 <Icon Name="right" Size="14" /></a>
+                    </div>
+                    @if (recent.Count == 0)
+                    {
+                        <div class="mb-empty">最近 200 条会话中没有相关记录</div>
+                    }
+                    else
+                    {
+                        <div class="mb-record mb-columns"><span>开始时间</span><span>控制设备</span><span>时长</span></div>
+                        @foreach (var record in recent)
+                        {
+                            var label = SessionLabel(record);
+                            <a href="@HistoryUrl(selected, record.Id)" class="mb-record" @key="record.Id">
+                                <time title="@record.StartTime">@TimeLabel(record.StartTime, true)</time>
+                                <span title="@label">@label</span>
+                                <span class="@(IsCurrent(record) ? "mb-online" : "")">@(IsCurrent(record) ? "远控中" : record.IsActive ? "待更新" : TaskView.DurText(record.DurationSeconds))</span>
+                                <Icon Name="right" Size="14" />
+                            </a>
+                        }
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="mb-empty">
+                    @if (!string.IsNullOrWhiteSpace(_query))
+                    {
+                        <button type="button" class="mb-link" @onclick="() => _query = string.Empty">清除搜索</button>
+                    }
+                    else
+                    {
+                        @(_pending ? "近期会话中没有待绑定设备。" : "添加成员后，可将已确认的控制设备绑定给成员。")
+                    }
+                </div>
+            }
+        </section>
+    </div>
+</div>
+
+@if (ModalOpen)
+{
+    <div class="desk-modal-mask" @onclick="CloseModal" @onkeydown="OnModalKey">
+        <section class="desk-modal" @onclick:stopPropagation role="dialog" aria-modal="true" aria-labelledby="mb-dialog-title" tabindex="-1" @ref="_modalRef">
+            <div class="desk-modal-head">
+                <h2 id="mb-dialog-title">@(_addOpen ? "添加成员" : "移出名单")</h2>
+                <button type="button" class="desk-icon" aria-label="关闭" @onclick="CloseModal">×</button>
+            </div>
+            @if (_addOpen)
+            {
+                <form @onsubmit="() => ChangeRoster(_newMember, true)" @onsubmit:preventDefault>
+                    <label class="field">
+                        <span class="field-label">成员姓名</span>
+                        <input class="input" maxlength="30" @bind="_newMember" @bind:event="oninput" autocomplete="off" placeholder="输入 2 至 30 个字符" @ref="_nameInput" />
+                    </label>
+                    @if (_error.Length > 0)
+                    {
+                        <div class="inline-feedback is-err" role="alert">@_error</div>
+                    }
+                    <div class="desk-modal-foot">
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="CloseModal">取消</button>
+                        <button class="btn btn-primary btn-sm" type="submit" disabled="@(_newMember.Trim().Length < 2)">添加</button>
+                    </div>
+                </form>
+            }
+            else if (_removeName is { } name)
+            {
+                <p>将 <strong>@name</strong> 移出名单后，其设备绑定将暂停自动识别，历史记录保留。</p>
+                @if (_error.Length > 0)
+                {
+                    <div class="inline-feedback is-err" role="alert">@_error</div>
+                }
+                <div class="desk-modal-foot">
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="CloseModal">取消</button>
+                    <button type="button" class="btn btn-danger btn-sm" @onclick="() => ChangeRoster(name, false)">确认移出</button>
+                </div>
+            }
+        </section>
+    </div>
+}
+
+@code {
+    private sealed record Device(string Tool, string Id, string Label, string MaskedId, string? Platform,
+        string Hint, string? LastSeen, MemberDeviceBinding? Binding, bool Pending)
+    {
+        public string Key => DeviceKey(Tool, Id);
+        public bool Legacy => Binding?.Note == MemberDeviceBinding.LegacySelfRegistrationNote;
+        public string Note => Legacy ? $"原备注：{Binding?.MemberName}（待管理员复核）" : Binding?.Note ?? "";
+        public string IconName => Platform is "iOS" or "Android" ? "phone" : "monitor";
+        public string Subtitle => string.Join(" · ", new[] { ToolLabel(Tool), Platform, MaskedId }.Where(v => !string.IsNullOrEmpty(v)));
+    }
+
+    private sealed record Entry(string Key, string Name, bool Registered, bool Pending, List<Device> Devices)
+    {
+        public string Subtitle => Pending ? Devices[0].Subtitle : !Registered ? "自动识别已暂停" :
+            Devices.Count == 0 ? "未绑定设备" : $"{Devices.Count} 台设备";
+        public string Search => Name + " " + string.Join(" ", Devices.Select(d => $"{d.Label} {d.Subtitle} {d.Note}"));
+    }
+
+    private string[] _roster = [];
+    private readonly List<Entry> _entries = [];
+    private List<RemoteSession> _recent = [];
+    private int _bindingCount, _pendingCount;
+    private bool _pending;
+    private string _query = "";
+    private string? _selected;
+    private string? _detailDeviceKey;
+    private string _detailMotion = "";
+    private string _message = "", _error = "", _detailError = "";
+    private bool _messageError;
+    private string _newMember = "", _targetMember = "";
+    private bool _addOpen, _confirmDeviceRemoval, _focusModal;
+    private bool ModalOpen => _addOpen || _removeName != null;
+    private string? _removeName;
+    private ElementReference _nameInput, _modalRef;
+    private Ui.ConsoleRefreshTimer? _timer;
+    private (int? Session, string? Operator, string? Device, string? Label, string? Tool) _live;
+
+    private string DeviceAdminUrl
+    {
+        get
+        {
+            var tunnel = TunnelService.GetStatus();
+            return (tunnel.PublicUrl ?? tunnel.ConfiguredUrl ?? $"http://127.0.0.1:{AppSettings.WebServerPort}")
+                .TrimEnd('/') + "/admin/devices";
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        RefreshDeviceState();
+        _timer = new Ui.ConsoleRefreshTimer(3, () => InvokeAsync(() =>
+        {
+            if (_timer == null || !UnlockSession.IsUnlocked(AppSettings)) return;
+            var status = StatusService.GetSummaryStatus().RemoteControl;
+            if (_live == LiveIdentity(status)) return;
+            RefreshDeviceState(status);
+            StateHasChanged();
+        }));
+    }
+
+    public void Dispose()
+    {
+        _timer?.Dispose();
+        _timer = null;
+    }
+
+    private static (int?, string?, string?, string?, string?) LiveIdentity(RemoteControlInfo status)
+        => status.IsRemote ? (status.ActiveSessionId, status.OperatorName, status.PeerDeviceId, status.PeerDeviceName, status.RemoteType) : default;
+
+    private void RefreshDeviceState(RemoteControlInfo? status = null)
+    {
+        status ??= StatusService.GetSummaryStatus().RemoteControl;
+        _live = LiveIdentity(status);
+        var (members, bindings, observations) = RemoteMonitorService.GetDeviceBindingState(out var recent);
+        _recent = recent;
+        var observed = observations.Where(s => SessionKey(s) != null)
+            .DistinctBy(SessionKey).ToDictionary(s => SessionKey(s)!);
+        _roster = members.OrderBy(n => n, StringComparer.CurrentCulture).ToArray();
+        _entries.Clear();
+        var devices = bindings.Where(b => !string.IsNullOrWhiteSpace(b.MemberName))
+            .Select(b => Describe(b.Tool, b.DeviceId, observed.GetValueOrDefault(DeviceKey(b.Tool, b.DeviceId)), b, false)).ToList();
+        _bindingCount = devices.Count;
+        var grouped = devices.ToLookup(d => d.Binding!.MemberName.Trim(), StringComparer.OrdinalIgnoreCase);
+        foreach (var name in _roster)
+            _entries.Add(new Entry(name, name, true, false, grouped[name].ToList()));
+        foreach (var group in grouped.Where(g => !_roster.Contains(g.Key, StringComparer.OrdinalIgnoreCase)))
+            _entries.Add(new Entry(group.Key, group.Key, false, false, group.ToList()));
+
+        foreach (var (key, session) in observed)
+        {
+            var bound = devices.FirstOrDefault(d => d.Key == key);
+            if (bound is { Legacy: false }) continue;
+            var item = Describe(session.ConfirmedDeviceTool!, session.ConfirmedDeviceId!, session, bound?.Binding, true);
+            _entries.Add(new Entry(key, item.Label, false, true, [item]));
+        }
+        _pendingCount = _entries.Count(e => e.Pending);
+        if (!_pending) _selected ??= _entries.FirstOrDefault(e => e.Registered && IsUsing(e.Name))?.Key;
+        SyncTargetMember();
+    }
+
+    private void SyncTargetMember()
+    {
+        var visible = _entries.Where(e => e.Pending == _pending && e.Search.Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+        var selected = visible.FirstOrDefault(e => e.Key == _selected) ?? visible.FirstOrDefault();
+        var device = selected == null ? null
+            : selected.Pending ? selected.Devices.FirstOrDefault()
+            : (_detailDeviceKey != null ? selected.Devices.FirstOrDefault(d => d.Key == _detailDeviceKey) : null);
+        if (device != null)
+            _targetMember = AppSettings.FindRosterMember(device.Binding?.MemberName) ?? "";
+    }
+
+    private static Device Describe(string tool, string id, RemoteSession? observed, MemberDeviceBinding? binding, bool pending)
+    {
+        var profile = tool == "uuremote" ? UuPeerNameCache.Get(id) : null;
+        var byName = id.StartsWith("name:", StringComparison.OrdinalIgnoreCase);
+        var label = byName ? id[5..] : profile?.Name ?? observed?.PeerDeviceName;
+        if (string.IsNullOrWhiteSpace(label) || label.Equals(id, StringComparison.OrdinalIgnoreCase)) label = "未命名设备";
+        var masked = byName ? "按设备名识别" : id.Length > 2 ? "…" + id[^Math.Min(6, id.Length / 2)..] : "已隐藏";
+        var updated = profile?.NameUpdatedAt ?? profile?.PlatformUpdatedAt;
+        var source = profile?.NameSource == "ui" ? "UU 界面" : "UU CLI";
+        var hint = updated.HasValue ? $"{source} · {updated.Value.LocalDateTime:yyyy-MM-dd HH:mm:ss}" : "";
+        return new Device(tool, id, label, masked, profile?.Platform, hint,
+            observed == null ? null : TimeLabel(observed.StartTime), binding, pending);
+    }
+
+    private static string SessionLabel(RemoteSession session)
+    {
+        var id = session.ConfirmedDeviceId ?? session.PeerDeviceId;
+        if (!string.IsNullOrWhiteSpace(session.PeerDeviceName) &&
+            !string.Equals(id, session.PeerDeviceName, StringComparison.OrdinalIgnoreCase)) return session.PeerDeviceName;
+        return string.IsNullOrWhiteSpace(id) ? session.RemoteType :
+            Describe(session.ConfirmedDeviceTool ?? "", id, session, null, false).Label;
+    }
+
+    private static string? SessionKey(RemoteSession session)
+        => string.IsNullOrWhiteSpace(session.ConfirmedDeviceTool) || string.IsNullOrWhiteSpace(session.ConfirmedDeviceId)
+            ? null : DeviceKey(session.ConfirmedDeviceTool, session.ConfirmedDeviceId);
+
+    private static string DeviceKey(string tool, string id)
+        => tool.Trim().ToLowerInvariant() + ":" + id.Trim().ToLowerInvariant();
+
+    private static string ToolLabel(string tool) => tool switch
+    {
+        "sunlogin" => "向日葵",
+        "todesk" => "ToDesk",
+        "uuremote" => "UU远程",
+        _ => string.IsNullOrWhiteSpace(tool) ? "通用" : tool
+    };
+
+    private bool IsUsing(string name) => string.Equals(_live.Operator, name, StringComparison.OrdinalIgnoreCase);
+    private bool IsCurrent(RemoteSession session) => session.IsActive && _live.Session == session.Id;
+    private static string Pressed(bool value) => value ? "true" : "false";
+    private static string HistoryUrl(Entry entry, int? id = null)
+        => entry.Pending ? $"/history?session={id}" : $"/history?member={Uri.EscapeDataString(entry.Name)}" + (id.HasValue ? $"&session={id}" : "");
+    private static string DeviceHistoryUrl(Entry entry, int sessionId)
+        => entry.Pending ? $"/history?session={sessionId}" : $"/history?member={Uri.EscapeDataString(entry.Name)}&session={sessionId}";
+
+    private static string TimeLabel(string time, bool seconds = false)
+    {
+        if (!DateTime.TryParse(time, out var t)) return time;
+        var date = t.Date == DateTime.Today ? "今天" : t.Date == DateTime.Today.AddDays(-1) ? "昨天" :
+            t.Year == DateTime.Today.Year ? t.ToString("MM月dd日") : t.ToString("yyyy-MM-dd");
+        return date + " " + t.ToString(seconds ? "HH:mm:ss" : "HH:mm");
+    }
+
+    private static RenderFragment Avatar(Entry entry) => @<span class="@(entry.Pending ? "mb-icon" : "mb-avatar")">
+        @if (entry.Pending)
+        {
+            <Icon Name="@entry.Devices[0].IconName" Size="20" />
+        }
+        else
+        {
+            @System.Globalization.StringInfo.GetNextTextElement(entry.Name)
+        }
+    </span>;
+
+    private bool EnsureAuthorized()
+    {
+        if (UnlockSession.IsUnlocked(AppSettings)) return true;
+        UnlockSession.Lock();
+        return false;
+    }
+
+    private void Refresh()
+    {
+        if (!EnsureAuthorized()) return;
+        RefreshDeviceState();
+        _messageError = false;
+        _message = "已刷新";
+    }
+
+    private void SelectEntry(string key)
+    {
+        _selected = key;
+        _detailDeviceKey = null;
+        _confirmDeviceRemoval = false;
+        _detailMotion = "";
+        _message = _detailError = "";
+        SyncTargetMember();
+    }
+
+    private void SwitchTab(bool pending)
+    {
+        _pending = pending;
+        _query = _message = _detailError = "";
+        _selected = null;
+        _detailDeviceKey = null;
+        _confirmDeviceRemoval = false;
+        _detailMotion = "";
+        SyncTargetMember();
+    }
+
+    private void ClearDetailOnFilter()
+    {
+        _detailDeviceKey = null;
+        _confirmDeviceRemoval = false;
+        _detailError = "";
+        SyncTargetMember();
+    }
+
+    private void OpenDevice(Device device)
+    {
+        _detailDeviceKey = device.Key;
+        _confirmDeviceRemoval = false;
+        _detailError = "";
+        _detailMotion = "sub-enter";
+        _targetMember = AppSettings.FindRosterMember(device.Binding?.MemberName) ?? "";
+    }
+
+    private void BackToMember()
+    {
+        _detailDeviceKey = null;
+        _confirmDeviceRemoval = false;
+        _detailError = "";
+        _detailMotion = "sub-back";
+    }
+
+    private void OnPageKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && !ModalOpen && !_pending && _detailDeviceKey != null)
+            BackToMember();
+    }
+
+    private void StartAdding()
+    {
+        _focusModal = _addOpen = true;
+        _newMember = _error = "";
+    }
+
+    private void StartRemoval(string name)
+    {
+        _focusModal = true;
+        _removeName = name;
+        _error = "";
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusModal) return;
+        _focusModal = false;
+        await (_addOpen ? _nameInput : _modalRef).FocusAsync();
+    }
+
+    private void OnModalKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") CloseModal();
+    }
+
+    private void CloseModal()
+    {
+        _addOpen = false;
+        _removeName = null;
+        _error = "";
+    }
+
+    private void ChangeRoster(string name, bool add)
+    {
+        if (!EnsureAuthorized() || (!add && _removeName != name)) return;
+        if (!RemoteMonitorService.TryChangeMemberRoster(name, add, out _error))
+        {
+            if (!ModalOpen) { _messageError = true; _message = _error; _error = ""; }
+            return;
+        }
+        CloseModal();
+        SwitchTab(false);
+        _selected = name.Trim();
+        _messageError = false;
+        _message = add ? "已添加成员" : "已移出名单";
+        RefreshDeviceState();
+    }
+
+    private void SaveBinding(Device device, bool remove)
+    {
+        if (!EnsureAuthorized() || (remove && !_confirmDeviceRemoval)) return;
+        _detailError = "";
+        if (!RemoteMonitorService.TryChangeDeviceBinding(device.Tool, device.Id, remove ? null : _targetMember, remove, out _detailError)) return;
+        _confirmDeviceRemoval = false;
+        _detailMotion = "";
+        if (!remove)
+        {
+            _pending = false;
+            _query = "";
+            _selected = _targetMember;
+            _detailDeviceKey = device.Key;
+            _messageError = false;
+            _message = $"已绑定给 {_targetMember}";
+        }
+        else
+        {
+            _detailDeviceKey = null;
+            _pending = true;
+            _query = "";
+            _selected = device.Key;
+            _messageError = false;
+            _message = "已解除绑定";
+        }
+        RefreshDeviceState();
+    }
+}

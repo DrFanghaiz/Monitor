@@ -1,4 +1,4 @@
-using Microsoft.AspNetCore.Builder;
+﻿using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Monitor.App.Infrastructure.Config;
 using Monitor.App.Infrastructure.Security;
@@ -24,8 +24,7 @@ public static class SettingsEndpoints
                 auto_backup = cfg.AutoBackup,
                 backup_retention_days = cfg.BackupRetentionDays,
                 remote_monitor_enabled = cfg.RemoteMonitorEnabled,
-                theme = cfg.Theme,
-                language = cfg.Language
+                theme = cfg.Theme
             });
         });
 
@@ -33,8 +32,8 @@ public static class SettingsEndpoints
             AdminPasswordRequest req, AppSettings cfg) =>
         {
             if (!TryGetToken(request, auth)) return Results.Json(new { detail = "unauthorized" }, statusCode: 401);
-            if (string.IsNullOrWhiteSpace(req.NewPassword) || req.NewPassword.Trim().Length < 8)
-                return Results.BadRequest(new { detail = "管理员密码至少 8 个字符" });
+            if (PasswordManager.ValidateNewAdminPassword(req.NewPassword) is { } error)
+                return Results.BadRequest(new { detail = error });
             var ok = PasswordManager.ChangeAdminPassword(cfg, req.OldPassword, req.NewPassword);
             return ok
                 ? Results.Ok(new { success = true })
@@ -90,8 +89,8 @@ public static class SettingsEndpoints
             if (body == null || !body.TryGetValue("registration_key", out var key) || string.IsNullOrWhiteSpace(key))
                 return Results.BadRequest(new { detail = "registration_key is required" });
 
-            if (key.Trim().Length < 8)
-                return Results.BadRequest(new { detail = "登记码至少 8 个字符" });
+            if (key.Trim().Length is < 8 or > 64 || System.Text.Encoding.UTF8.GetByteCount(key.Trim()) > 72)
+                return Results.BadRequest(new { detail = "登记码需要 8–64 个字符，且最多 72 字节" });
 
             PasswordManager.SetOperatorRegistrationKey(cfg, key);
             return Results.Ok(new { success = true });

@@ -1,5 +1,7 @@
+@using Monitor.App.Ui
 @inject Monitor.App.Infrastructure.Config.AppSettings AppSettings
 @inject Monitor.App.Services.TunnelService TunnelService
+@inject Monitor.App.Services.AdminUnlockSession UnlockSession
 @using Monitor.App.Infrastructure.Security
 @implements IDisposable
 
@@ -12,7 +14,7 @@
                     <h2 id="onboarding-title">@GetDialogTitle()</h2>
                     <p>@GetDialogSubtitle()</p>
                 </div>
-                <button class="onboarding-close" type="button" @onclick="Dismiss" aria-label="关闭">×</button>
+                <button class="onboarding-close" type="button" @onclick="Dismiss" disabled="@_tunnelBusy" aria-label="关闭">×</button>
             </header>
 
             <div class="onboarding-steps">
@@ -21,7 +23,7 @@
                     var active = _currentStep == step.Key;
                     <button type="button"
                             class="onboarding-step @(active ? "active" : "") @(GetStepDone(step.Key) ? "done" : "")"
-                            @onclick="() => _currentStep = step.Key">
+                            @onclick="() => _currentStep = step.Key" disabled="@_tunnelBusy">
                         <span class="onboarding-step-index">@GetStepIndexText(step.Key)</span>
                         <span class="onboarding-step-name">@step.Title</span>
                     </button>
@@ -29,182 +31,155 @@
             </div>
 
             <div class="onboarding-body">
-                @if (_currentStep == StepKey.Welcome)
+                @if (_currentStep == StepKey.Account)
                 {
-                    <div class="onboarding-label">欢迎使用</div>
-                    <h3>Monitor 公用机管理系统</h3>
-                    <p class="onboarding-copy">这台机器的占用状态、操作记录和公网查看，都从这里统一管理。</p>
-
-                    <div class="onboarding-welcome-card">
-                        <div class="onboarding-welcome-icon">M</div>
-                        <div class="onboarding-welcome-main">
-                            <strong>第一次使用，建议先完成下面几项。</strong>
-                            <span>设置管理员密码、访问密码、登记码，再决定是否开启公网查看。</span>
-                        </div>
-                    </div>
-
-                    <div class="onboarding-summary">
-                        <div class="onboarding-summary-item">
-                            <span>管理员密码</span>
-                            <strong class="@GetSummaryClass(GetAdminReady())">@GetSummaryText(GetAdminReady())</strong>
-                        </div>
-                        <div class="onboarding-summary-item">
-                            <span>Web 密码</span>
-                            <strong class="@GetSummaryClass(GetWebPasswordReady())">@GetSummaryText(GetWebPasswordReady(), true)</strong>
-                        </div>
-                        <div class="onboarding-summary-item">
-                            <span>登记码</span>
-                            <strong class="@GetSummaryClass(GetRegistrationReady())">@GetSummaryText(GetRegistrationReady(), true)</strong>
-                        </div>
-                        <div class="onboarding-summary-item">
-                            <span>公网发布</span>
-                            <strong class="@GetSummaryClass(GetPublicReady())">@GetSummaryText(GetPublicReady(), true)</strong>
-                        </div>
-                    </div>
-                }
-                else if (_currentStep == StepKey.Admin)
-                {
-                    <div class="onboarding-label">建议先设置</div>
+                    <div class="onboarding-label">第 1 步 · 基本设置</div>
                     <h3>管理员密码</h3>
-                    <p class="onboarding-copy">用于进入设置页和维护数据。</p>
 
                     <div class="onboarding-fields">
                         <label class="field">
-                            <span class="field-label">新密码</span>
+                            <span class="field-label">管理员密码（必填）</span>
                             <input class="input" type="password" @bind="_adminPassword" @bind:event="oninput" placeholder="至少 8 个字符" autocomplete="new-password" />
+                            <span class="field-hint">至少 8 个字符，最多 72 字节</span>
                         </label>
                         <label class="field">
-                            <span class="field-label">确认密码</span>
+                            <span class="field-label">确认管理员密码</span>
                             <input class="input" type="password" @bind="_adminPasswordConfirm" @bind:event="oninput" placeholder="再输入一次" autocomplete="new-password" />
                         </label>
                     </div>
 
-                    <div class="onboarding-note">
-                        <strong>使用位置</strong>
-                        <span>修改设置、备份数据和配置公网时会用到。</span>
-                    </div>
-
                     <div class="onboarding-inline-actions">
-                        <button class="btn btn-primary" @onclick="SaveAdminPassword" disabled="@(!CanSaveAdminPassword)">
-                            保存
-                        </button>
-                    </div>
-                }
-                else if (_currentStep == StepKey.WebPassword)
-                {
-                    <div class="onboarding-label">可稍后</div>
-                    <h3>Web 密码</h3>
-                    <p class="onboarding-copy">用于访问受保护接口。</p>
-
-                    <div class="onboarding-fields">
-                        <label class="field">
-                            <span class="field-label">新密码</span>
-                            <input class="input" type="password" @bind="_webPassword" @bind:event="oninput" placeholder="设置访问密码" autocomplete="new-password" />
-                        </label>
-                    </div>
-
-                    <div class="onboarding-note">
-                        <strong>使用位置</strong>
-                        <span>公开状态页仍可直接查看，密码只保护管理接口。</span>
-                    </div>
-
-                    <div class="onboarding-inline-actions">
-                        <button class="btn btn-primary" @onclick="SaveWebPassword" disabled="@string.IsNullOrWhiteSpace(_webPassword)">
-                            保存
-                        </button>
-                    </div>
-                }
-                else if (_currentStep == StepKey.Registration)
-                {
-                    <div class="onboarding-label">可稍后</div>
-                    <h3>操作人登记码</h3>
-                    <p class="onboarding-copy">远程使用者在网页登记姓名时使用。</p>
-
-                    <div class="onboarding-fields">
-                        <label class="field">
-                            <span class="field-label">登记码</span>
-                            <input class="input" @bind="_registrationKey" @bind:event="oninput" placeholder="至少 8 个字符" autocomplete="off" />
-                        </label>
-                    </div>
-
-                    <div class="onboarding-note">
-                        <strong>使用位置</strong>
-                        <span>如果不设置，远程记录里的操作人会显示未登记。</span>
-                    </div>
-
-                    <div class="onboarding-inline-actions">
-                        <button class="btn btn-primary" @onclick="SaveRegistrationKey" disabled="@(!CanSaveRegistrationKey)">
-                            保存
-                        </button>
+                        <button class="btn btn-primary" @onclick="SaveAccount" disabled="@(!CanSaveAccount)">保存并继续</button>
                     </div>
                 }
                 else
                 {
-                    <div class="onboarding-label">可稍后</div>
+                    <div class="onboarding-label">第 2 步 · 可选</div>
                     <h3>公网发布</h3>
-                    <p class="onboarding-copy">让别人通过固定网址查看当前状态。</p>
+                    <p class="onboarding-copy">选择固定域名或随机地址，也可以稍后在设置中配置。</p>
+                    var ts = TunnelService.GetStatus();
+                    var busy = _tunnelBusy || ts.Configuring;
+                    var publishAuthorized = GetAdminReady() && UnlockSession.IsUnlocked(AppSettings);
+                    if (_publishActionFailed)
+                    {
+                        ts.Error = _message;
+                        ts.HealthState = "error";
+                    }
+                    else if (_tunnelBusy && ts.HealthState == "idle")
+                    {
+                        ts.HealthState = "starting";
+                    }
+                    var diag = TunnelDiagnostics.Describe(ts, AppSettings, _hasOriginCert);
+                    <section class="publish-status-card is-@diag.StateKind" aria-label="公网连接状态">
+                        <div class="publish-status-head">
+                            <span class="publish-status-title" role="status"><span class="publish-dot" aria-hidden="true"></span>@diag.BadgeText</span>
+                        </div>
+                        @if ((ts.PublicUrl ?? ts.ConfiguredUrl) is { } address
+                            && Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+                        {
+                            var url = address.TrimEnd('/');
+                            <a class="publish-url" href="@url" target="_blank" rel="noopener noreferrer">@url</a>
+                        }
+                        @if (diag.Headline != null)
+                        {
+                            <div class="publish-diag">
+                                <strong class="publish-diag-title">@diag.Headline</strong>
+                                <p class="publish-diag-advice">@diag.Advice</p>
+                                @if (diag.SuggestedAction is TunnelDiagnosticAction.ProbeNow or TunnelDiagnosticAction.SwitchHttp2AndReconnect)
+                                {
+                                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => RunDiagnosticAction(diag.SuggestedAction)" disabled="@(busy || !publishAuthorized || ts.Probing)">@diag.SuggestedActionLabel</button>
+                                }
+                                <details class="publish-tech-details">
+                                    <summary>查看技术详情</summary>
+                                    <pre class="publish-tech-pre">@diag.TechnicalDetails</pre>
+                                </details>
+                            </div>
+                        }
+                        @if (_message.Length > 0 && (busy || (!_publishActionFailed && (!_configurationSubmitted || ts.HealthState == "starting"))))
+                        {
+                            <div class="publish-progress" role="status">@_message</div>
+                        }
+                        @if (_authorizationUrl.Length > 0 && _tunnelBusy)
+                        {
+                            <label class="field"><span class="field-label">浏览器未打开？复制以下授权地址（请勿分享）</span><input class="input" readonly value="@_authorizationUrl" /></label>
+                        }
+                    </section>
+                    <fieldset class="publish-seg" aria-label="发布方式" disabled="@busy">
+                        <label><input type="radio" name="onboarding-publish-mode" checked="@(!_quickTunnel)" @onchange="() => _quickTunnel = false" /><span>固定域名</span></label>
+                        <label><input type="radio" name="onboarding-publish-mode" checked="@_quickTunnel" @onchange="() => _quickTunnel = true" /><span>临时随机地址</span></label>
+                    </fieldset>
+                    @if (_quickTunnel)
+                    {
+                        <p class="onboarding-copy">无需域名和授权，地址通常在重启后变化。</p>
+                    }
+                    else
+                    {
+                        <div class="onboarding-fields">
+                            <label class="field">
+                                <span class="field-label">固定访问域名</span>
+                                <input class="input" @bind="_cloudflareHostname" @bind:event="oninput" placeholder="sentinel.example.com" autocomplete="off" disabled="@_tunnelBusy" />
+                            </label>
+                        </div>
 
-                    <div class="onboarding-fields">
-                        <label class="field">
-                            <span class="field-label">完整子域名</span>
-                            <input class="input" @bind="_cloudflareHostname" @bind:event="oninput" placeholder="monitor.example.com" autocomplete="off" />
-                        </label>
-                    </div>
-
-                    <div class="onboarding-note">
-                        <strong>使用位置</strong>
-                        <span>填写已经接入 Cloudflare 的完整子域名。</span>
-                    </div>
-
-                    <div class="onboarding-public-preview">
-                        <span class="onboarding-public-tag">@GetTunnelPreviewLabel()</span>
-                        <span class="onboarding-public-url">@GetTunnelPreviewUrl()</span>
-                    </div>
-
+                    }
+                    @if (GetAdminReady() && !UnlockSession.IsUnlocked(AppSettings))
+                    {
+                        <div class="onboarding-note">
+                            <strong>管理员会话已锁定</strong>
+                            <span>请先验证管理员密码再继续配置公网发布。</span>
+                            <div class="onboarding-inline-actions" style="margin-top:8px">
+                                <input class="input" type="password" style="width:200px" @bind="_unlockPassword" @bind:event="oninput" placeholder="输入管理员密码" autocomplete="current-password" />
+                                <button type="button" class="btn btn-primary" @onclick="UnlockForPublish">验证解锁</button>
+                            </div>
+                        </div>
+                    }
                     <div class="onboarding-inline-actions">
-                        <button class="btn btn-ghost" @onclick="StartCloudflareLogin" disabled="@_tunnelBusy">
-                            授权
-                        </button>
-                        <button class="btn btn-primary" @onclick="ConfigureCloudflare" disabled="@(!CanConfigureCloudflare || _tunnelBusy)">
-                            @(_tunnelBusy ? "处理中" : "配置并启动")
+                        @if (!_quickTunnel)
+                        {
+                            @if (_hasOriginCert)
+                            {
+                                <span class="publish-meta-pill">Cloudflare 已授权</span>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-secondary" @onclick="StartCloudflareLogin" disabled="@(busy || !publishAuthorized)">Cloudflare 授权</button>
+                            }
+                        }
+                        <button type="button" class="btn btn-primary" @onclick="ConfigureCloudflare" disabled="@(busy || !publishAuthorized || (!_quickTunnel && !CanConfigureCloudflare))">
+                            @(busy ? "处理中…" : _quickTunnel ? "启动随机地址" : "配置并启动")
                         </button>
                     </div>
+                    @if (!_quickTunnel)
+                    {
+                        <details class="publish-advanced">
+                            <summary>高级设置与排障</summary>
+                            <div class="publish-kv-row">
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="StartCloudflareLogin" disabled="@(busy || !publishAuthorized)">重新授权 Cloudflare</button>
+                                <p class="settings-hint" title="@Monitor.App.Services.TunnelService.GetOriginCertPath()">更换账号时，请先备份并重命名 .cloudflared\cert.pem。</p>
+                            </div>
+                        </details>
+                    }
                 }
 
-                @if (!string.IsNullOrWhiteSpace(_message))
+                @if (_currentStep == StepKey.Account && !string.IsNullOrWhiteSpace(_message))
                 {
-                    <div class="message">@_message</div>
-                }
-
-                @if (_currentStep != StepKey.Welcome)
-                {
-                    <div class="onboarding-summary">
-                        <div class="onboarding-summary-item">
-                            <span>管理员密码</span>
-                            <strong class="@GetSummaryClass(GetAdminReady())">@GetSummaryText(GetAdminReady())</strong>
-                        </div>
-                        <div class="onboarding-summary-item">
-                            <span>Web 密码</span>
-                            <strong class="@GetSummaryClass(GetWebPasswordReady())">@GetSummaryText(GetWebPasswordReady(), true)</strong>
-                        </div>
-                        <div class="onboarding-summary-item">
-                            <span>登记码</span>
-                            <strong class="@GetSummaryClass(GetRegistrationReady())">@GetSummaryText(GetRegistrationReady(), true)</strong>
-                        </div>
-                        <div class="onboarding-summary-item">
-                            <span>公网发布</span>
-                            <strong class="@GetSummaryClass(GetPublicReady())">@GetSummaryText(GetPublicReady(), true)</strong>
-                        </div>
-                    </div>
+                    <div class="inline-feedback is-err" role="alert" style="margin-top:12px">@_message</div>
                 }
             </div>
 
             <footer class="onboarding-foot">
                 <span class="onboarding-foot-note">@GetFooterText()</span>
                 <div class="onboarding-foot-actions">
-                    <button class="btn btn-ghost" @onclick="Dismiss">稍后</button>
-                    <button class="btn btn-ghost" @onclick="PreviousStep" disabled="@(_currentIndex == 0)">上一步</button>
-                    <button class="btn btn-primary" @onclick="NextStep" disabled="@(!CanGoNext())">@(_currentIndex == _steps.Length - 1 ? "完成" : "下一步")</button>
+                    <button class="btn btn-ghost" @onclick="Dismiss" disabled="@_tunnelBusy">稍后</button>
+                    <button class="btn btn-ghost" @onclick="PreviousStep" disabled="@(_currentIndex == 0 || _tunnelBusy)">上一步</button>
+                    @if (_currentStep == StepKey.Account)
+                    {
+                        <button class="btn btn-primary" @onclick="NextStep" disabled="@(!GetAdminReady())">下一步</button>
+                    }
+                    else
+                    {
+                        <button class="btn btn-primary" @onclick="Finish" disabled="@_tunnelBusy">完成</button>
+                    }
                 </div>
             </footer>
         </section>
@@ -214,42 +189,45 @@
 @code {
     private enum StepKey
     {
-        Welcome,
-        Admin,
-        WebPassword,
-        Registration,
-        Public
+        Account,
+        Publish
     }
 
     private readonly (StepKey Key, string Title)[] _steps =
     [
-        (StepKey.Welcome, "欢迎"),
-        (StepKey.Admin, "管理员密码"),
-        (StepKey.WebPassword, "Web 密码"),
-        (StepKey.Registration, "登记码"),
-        (StepKey.Public, "公网发布")
+        (StepKey.Account, "管理员密码"),
+        (StepKey.Publish, "公网发布")
     ];
 
-    private StepKey _currentStep = StepKey.Welcome;
+    private StepKey _currentStep = StepKey.Account;
     private string _adminPassword = "";
     private string _adminPasswordConfirm = "";
-    private string _webPassword = "";
-    private string _registrationKey = "";
+    private string _unlockPassword = "";
     private string _cloudflareHostname = "";
     private string _message = "";
     private bool _visible;
     private bool _tunnelBusy;
-    private Timer? _timer;
+    private bool _configurationSubmitted;
+    private bool _hasOriginCert;
+    private bool _publishActionFailed;
+    private bool _quickTunnel;
+    private string _authorizationUrl = "";
+    private Timer? _tunnelTimer;
 
     private int _currentIndex => Array.FindIndex(_steps, s => s.Key == _currentStep);
-    private bool CanSaveAdminPassword
-        => !GetAdminReady()
-           && !string.IsNullOrWhiteSpace(_adminPassword)
-           && _adminPassword.Trim().Length >= 8
-           && _adminPassword == _adminPasswordConfirm;
-    private bool CanSaveRegistrationKey
-        => !string.IsNullOrWhiteSpace(_registrationKey)
-           && _registrationKey.Trim().Length >= 8;
+
+    private bool CanSaveAccount
+    {
+        get
+        {
+            if (GetAdminReady())
+                return true;
+
+            return PasswordManager.ValidateNewAdminPassword(_adminPassword) == null
+                && _adminPassword == _adminPasswordConfirm;
+        }
+    }
+
     private bool CanConfigureCloudflare
         => Uri.CheckHostName(_cloudflareHostname.Trim()) == UriHostNameType.Dns
            && _cloudflareHostname.Trim().Contains('.');
@@ -257,71 +235,69 @@
     protected override void OnInitialized()
     {
         _cloudflareHostname = AppSettings.CloudflareHostname;
-        _visible = !AppSettings.OnboardingDismissed && !AllStepsReady();
-        _currentStep = StepKey.Welcome;
-
-        _timer = new Timer(_ =>
-        {
-            if (!_visible)
-                return;
-
-            InvokeAsync(StateHasChanged);
-        }, null, 1500, 1500);
+        _quickTunnel = AppSettings.CloudflareUseQuickTunnel;
+        _hasOriginCert = Monitor.App.Services.TunnelService.HasCloudflareOriginCert();
+        _tunnelTimer = new Timer(_ => { if (_visible && _currentStep == StepKey.Publish) _ = InvokeAsync(StateHasChanged); }, null, 1000, 1000);
+        _visible = !AppSettings.OnboardingDismissed && !PasswordManager.IsPasswordSet(AppSettings);
+        _currentStep = GetAdminReady() ? StepKey.Publish : StepKey.Account;
+        UnlockSession.OnboardingRequested += OnOnboardingRequested;
+        UnlockSession.Changed += OnSessionChanged;
     }
 
-    private bool AllStepsReady()
-        => GetAdminReady()
-           && GetWebPasswordReady()
-           && GetRegistrationReady()
-           && GetPublicReady();
+    private void OnSessionChanged() => _ = InvokeAsync(StateHasChanged);
 
-    private void SelectFirstPendingStep()
+    private void UnlockForPublish()
     {
-        if (!GetAdminReady())
+        _configurationSubmitted = false;
+        _publishActionFailed = false;
+        var pwd = _unlockPassword;
+        _unlockPassword = "";
+        if (!PasswordManager.IsPasswordSet(AppSettings) || !PasswordManager.CheckAdminPassword(AppSettings, pwd))
         {
-            _currentStep = StepKey.Admin;
+            _message = "管理员密码错误。";
             return;
         }
-
-        if (!GetWebPasswordReady())
-        {
-            _currentStep = StepKey.WebPassword;
-            return;
-        }
-
-        if (!GetRegistrationReady())
-        {
-            _currentStep = StepKey.Registration;
-            return;
-        }
-
-        _currentStep = StepKey.Public;
+        UnlockSession.Unlock(AppSettings);
+        _message = "";
     }
 
-    private string GetDialogTitle()
-        => _currentStep == StepKey.Welcome ? "欢迎使用" : "初次配置";
+    private bool EnsurePublishAuthorized()
+    {
+        if (GetAdminReady() && UnlockSession.IsUnlocked(AppSettings))
+            return true;
+        _message = "请先验证管理员密码后再配置公网发布。";
+        return false;
+    }
 
-    private string GetDialogSubtitle()
-        => _currentStep == StepKey.Welcome
-            ? "先看一眼这套系统是做什么的。"
-            : "先把常用设置补齐，后面就可以直接使用。";
+    private void OnOnboardingRequested()
+    {
+        _ = InvokeAsync(() =>
+        {
+            _message = "";
+            _publishActionFailed = false;
+            _configurationSubmitted = false;
+            _hasOriginCert = Monitor.App.Services.TunnelService.HasCloudflareOriginCert();
+            _cloudflareHostname = AppSettings.CloudflareHostname;
+            _quickTunnel = AppSettings.CloudflareUseQuickTunnel;
+            _currentStep = GetAdminReady() ? StepKey.Publish : StepKey.Account;
+            _visible = true;
+            StateHasChanged();
+        });
+    }
+
+    private string GetDialogTitle() => _currentStep == StepKey.Account ? "初次配置" : "公网发布（可选）";
+
+    private string GetDialogSubtitle() => _currentStep == StepKey.Account
+        ? "两分钟就能配好，之后也可以改。"
+        : "这一步可以跳过。";
 
     private bool GetAdminReady() => PasswordManager.IsPasswordSet(AppSettings);
-    private bool GetWebPasswordReady() => PasswordManager.IsWebPasswordSet(AppSettings);
-    private bool GetRegistrationReady() => PasswordManager.HasOperatorRegistrationKey(AppSettings);
-
-    private bool GetPublicReady()
-    {
-        var status = TunnelService.GetStatus();
-        return status.PublicReady;
-    }
+    private bool GetPublicReady() => TunnelService.GetStatus().PublicReady;
 
     private bool GetStepDone(StepKey key) => key switch
     {
-        StepKey.Admin => GetAdminReady(),
-        StepKey.WebPassword => GetWebPasswordReady(),
-        StepKey.Registration => GetRegistrationReady(),
-        StepKey.Public => GetPublicReady(),
+        StepKey.Account => GetAdminReady(),
+        StepKey.Publish => GetPublicReady(),
         _ => false
     };
 
@@ -329,19 +305,49 @@
     {
         if (GetStepDone(key))
             return "✓";
-
         return (Array.FindIndex(_steps, s => s.Key == key) + 1).ToString();
+    }
+
+    private void SaveAccount()
+    {
+        if (!GetAdminReady())
+        {
+            if (PasswordManager.ValidateNewAdminPassword(_adminPassword) is { } error)
+            {
+                _message = error;
+                return;
+            }
+            if (_adminPassword != _adminPasswordConfirm)
+            {
+                _message = "两次输入的管理员密码不一致。";
+                return;
+            }
+
+            PasswordManager.SetAdminPassword(AppSettings, _adminPassword);
+            UnlockSession.Unlock(AppSettings);
+            _adminPassword = "";
+            _adminPasswordConfirm = "";
+        }
+
+        _message = "已保存。如需公网访问，继续下一步；否则点「稍后」即可。";
+        _currentStep = StepKey.Publish;
     }
 
     private async Task StartCloudflareLogin()
     {
+        if (!EnsurePublishAuthorized()) return;
         _tunnelBusy = true;
-        _message = "请在浏览器完成授权。";
-
+        _configurationSubmitted = false;
+        _publishActionFailed = false;
+        _authorizationUrl = "";
+        _message = "正在打开授权页面，请在浏览器完成授权。处理中不能关闭此窗口。";
         try
         {
-            var result = await TunnelService.StartCloudflareLoginAsync();
+            var result = await TunnelService.StartCloudflareLoginAsync(progress: new Progress<string>(url =>
+                _ = InvokeAsync(() => { if (_tunnelBusy) _authorizationUrl = url; StateHasChanged(); })));
             _message = result.Message;
+            _publishActionFailed = !result.Success;
+            _hasOriginCert = Monitor.App.Services.TunnelService.HasCloudflareOriginCert();
         }
         finally
         {
@@ -351,16 +357,21 @@
 
     private async Task ConfigureCloudflare()
     {
+        if (!EnsurePublishAuthorized()) return;
         _tunnelBusy = true;
-        _message = "正在配置公网发布。";
-
+        _configurationSubmitted = false;
+        _publishActionFailed = false;
+        _message = "正在准备公网发布…";
         try
         {
-            var result = await TunnelService.ConfigureCloudflareNamedTunnelAsync(_cloudflareHostname.Trim());
-            _cloudflareHostname = AppSettings.CloudflareHostname;
-            _message = result.Success && !string.IsNullOrWhiteSpace(result.PublicUrl)
-                ? $"已连接 {result.PublicUrl}/status"
-                : result.Message;
+            var result = _quickTunnel
+                ? await TunnelService.StartQuickTunnelAsync()
+                : await TunnelService.ConfigureCloudflareNamedTunnelAsync(_cloudflareHostname.Trim(), progress: new Progress<string>(step =>
+                    _ = InvokeAsync(() => { if (_tunnelBusy) _message = step; StateHasChanged(); })));
+            _message = result.Message;
+            _configurationSubmitted = result.Success;
+            _publishActionFailed = !result.Success;
+            if (result.Success) _cloudflareHostname = AppSettings.CloudflareHostname;
         }
         finally
         {
@@ -368,151 +379,79 @@
         }
     }
 
-    private void SaveAdminPassword()
+    private void NextStep()
     {
-        if (_adminPassword.Trim().Length < 8)
+        _message = "";
+        if (!GetAdminReady())
         {
-            _message = "密码至少 8 个字符。";
+            _message = "请先设置管理员密码。";
+            _currentStep = StepKey.Account;
             return;
         }
-
-        if (_adminPassword != _adminPasswordConfirm)
-        {
-            _message = "两次输入不一致。";
-            return;
-        }
-
-        PasswordManager.SetAdminPassword(AppSettings, _adminPassword.Trim());
-        _adminPassword = "";
-        _adminPasswordConfirm = "";
-        _message = "管理员密码已保存。";
-        AutoAdvance();
-    }
-
-    private void SaveWebPassword()
-    {
-        var password = _webPassword.Trim();
-        if (string.IsNullOrWhiteSpace(password))
-        {
-            _message = "请输入 Web 密码。";
-            return;
-        }
-
-        if (password.Length < 6)
-        {
-            _message = "Web 密码至少 6 个字符。";
-            return;
-        }
-
-        PasswordManager.SetWebPassword(AppSettings, password);
-        _webPassword = "";
-        _message = "Web 密码已保存。";
-        AutoAdvance();
-    }
-
-    private void SaveRegistrationKey()
-    {
-        var key = _registrationKey.Trim();
-        if (key.Length < 8)
-        {
-            _message = "登记码至少 8 个字符。";
-            return;
-        }
-
-        PasswordManager.SetOperatorRegistrationKey(AppSettings, key);
-        _registrationKey = "";
-        _message = "登记码已保存。";
-        AutoAdvance();
-    }
-
-    private void AutoAdvance()
-    {
-        if (_currentIndex < _steps.Length - 1)
-            _currentStep = _steps[_currentIndex + 1].Key;
-    }
-
-    private bool CanGoNext()
-    {
-        if (_currentStep == StepKey.Welcome)
-            return true;
-
-        if (_currentStep == StepKey.Admin)
-            return GetAdminReady();
-
-        return true;
+        _currentStep = StepKey.Publish;
     }
 
     private void PreviousStep()
     {
         _message = "";
+        _publishActionFailed = false;
         if (_currentIndex > 0)
             _currentStep = _steps[_currentIndex - 1].Key;
     }
 
-    private void NextStep()
+    private void Finish()
     {
-        _message = "";
-
-        if (_currentIndex == _steps.Length - 1)
+        if (!GetAdminReady())
         {
-            Dismiss();
+            _message = "请先设置管理员密码。";
+            _currentStep = StepKey.Account;
             return;
         }
-
-        _currentStep = _steps[_currentIndex + 1].Key;
+        Dismiss();
     }
 
     private void Dismiss()
     {
+        if (_tunnelBusy) return;
         AppSettings.OnboardingDismissed = true;
         AppSettings.Save();
         _visible = false;
     }
 
-    private string GetTunnelPreviewLabel()
+    private async Task RunDiagnosticAction(TunnelDiagnosticAction action)
     {
-        var status = TunnelService.GetStatus();
-        if (status.PublicReady)
-            return "已连接";
-        if (_tunnelBusy || status.Running)
-            return "处理中";
-        if (!string.IsNullOrWhiteSpace(status.Error))
-            return "需要处理";
-        return "预览地址";
+        if (_tunnelBusy || !EnsurePublishAuthorized()) return;
+        _publishActionFailed = false;
+        _configurationSubmitted = false;
+        if (action == TunnelDiagnosticAction.ProbeNow)
+        {
+            _message = await TunnelService.CheckPublicHealthNowAsync() ? "" : "请先启动公网发布，再进行检测。";
+            return;
+        }
+
+        _tunnelBusy = true;
+        _message = "正在切换到 HTTP/2 并重连…";
+        try
+        {
+            var result = await TunnelService.RestartTunnelAsync("http2");
+            _message = result.Message;
+            _configurationSubmitted = result.Success;
+            _publishActionFailed = !result.Success;
+        }
+        finally
+        {
+            _tunnelBusy = false;
+        }
     }
 
-    private string GetTunnelPreviewUrl()
+    private string GetFooterText() => _currentStep == StepKey.Account
+        ? "管理员密码为必填，其余可稍后设置。"
+        : "公网发布可以跳过，之后在设置页再开通。";
+
+    public void Dispose()
     {
-        var status = TunnelService.GetStatus();
-        if (!string.IsNullOrWhiteSpace(status.PublicUrl))
-            return status.PublicUrl.TrimEnd('/') + "/status";
-
-        if (!string.IsNullOrWhiteSpace(AppSettings.CloudflareHostname))
-            return "https://" + AppSettings.CloudflareHostname + "/status";
-
-        var hostname = _cloudflareHostname.Trim();
-        return string.IsNullOrWhiteSpace(hostname)
-            ? "https://monitor.example.com/status"
-            : "https://" + hostname + "/status";
+        UnlockSession.OnboardingRequested -= OnOnboardingRequested;
+        UnlockSession.Changed -= OnSessionChanged;
+        _tunnelTimer?.Dispose();
     }
-
-    private static string GetSummaryText(bool ready, bool optional = false)
-        => ready ? "已设置" : (optional ? "可稍后" : "待处理");
-
-    private static string GetSummaryClass(bool ready) => ready ? "done" : "later";
-
-    private string GetFooterText()
-    {
-        if (_currentIndex == _steps.Length - 1)
-            return "之后也可以在设置页修改。";
-
-        if (_currentStep == StepKey.Welcome)
-            return "先看一遍，再按顺序完成设置。";
-
-        return _currentStep == StepKey.Admin
-            ? "建议先设置管理员密码。"
-            : "可以继续完成，也可以稍后再配。";
-    }
-
-    public void Dispose() => _timer?.Dispose();
 }

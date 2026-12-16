@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
+    <PackageReference Include="Serilog.AspNetCore" Version="8.0.3" />
+    <Compile Include="../../../src/Monitor.App/Api/StatusEndpoints.cs" Link="Production/StatusEndpoints.cs" />
+    <Compile Include="../../../src/Monitor.App/Api/PublicStatusView.cs" Link="Production/PublicStatusView.cs" />
+    <Compile Include="../../../src/Monitor.App/Api/WebStatusPageEndpoints.cs" Link="Production/WebStatusPageEndpoints.cs" />
+    <Compile Include="../../../src/Monitor.App/Api/WebSecurityHeaders.cs" Link="Production/WebSecurityHeaders.cs" />
+    <Compile Include="../../../src/Monitor.App/Ui/EditorIcons.cs" Link="Production/EditorIcons.cs" />
+    <None Include="../../../src/Monitor.App/wwwroot/icons/pycharm.png" TargetPath="wwwroot/icons/pycharm.png" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Include="../../../src/Monitor.App/Services/MonitorWebhook.cs" Link="Production/MonitorWebhook.cs" />
+    <Compile Include="../../../src/Monitor.App/Ui/CsvExport.cs" Link="Production/CsvExport.cs" />
+    <Compile Include="../../../src/Monitor.App/Services/IncidentTimeline.cs" Link="Production/IncidentTimeline.cs" />
+    <Compile Include="../../../src/Monitor.App/Services/TimeFormat.cs" Link="Production/TimeFormat.cs" />
+    <Compile Include="../../../src/Monitor.App/Api/AuthEndpoints.cs" Link="Production/AuthEndpoints.cs" />
+    <Compile Include="../../../src/Monitor.App/Api/RemoteEndpoints.cs" Link="Production/RemoteEndpoints.cs" />
+    <Compile Include="../../../src/Monitor.App/Api/DeviceAdminEndpoints.cs" Link="Production/DeviceAdminEndpoints.cs" />
+    <Compile Include="../../../src/Monitor.App/Api/SettingsEndpoints.cs" Link="Production/SettingsEndpoints.cs" />
+    <Compile Include="../../../src/Monitor.App/Ui/TunnelDiagnostics.cs" Link="Production/TunnelDiagnostics.cs" />
+    <Compile Include="../../../src/Monitor.App/Services/TunnelService.cs" Link="Production/TunnelService.cs" />
+    <Compile Include="../../../src/Monitor.App/Services/BootPublication.cs" Link="Production/BootPublication.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/Security/BootSecret.cs" Link="Production/BootSecret.cs" />
+    <Compile Include="../../../src/Monitor.App/Services/WebAccessService.cs" Link="Production/WebAccessService.cs" />
+    <Compile Include="../../../src/Monitor.App/Services/WebServerInfo.cs" Link="Production/WebServerInfo.cs" />
+    <Compile Include="../../../src/Monitor.App/Services/AdminUnlockSession.cs" Link="Production/AdminUnlockSession.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/Security/PasswordManager.cs" Link="Production/PasswordManager.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/Networking/ClientAddress.cs" Link="Production/ClientAddress.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/Config/AppSettings.cs" Link="Production/AppSettings.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/Config/MemberDeviceBinding.cs" Link="Production/MemberDeviceBinding.cs" />
+    <Compile Include="../../../src/Monitor.App/Models/AppStatus.cs" Link="Production/AppStatus.cs" />
+    <Compile Include="../../../src/Monitor.App/Models/HardwareReadings.cs" Link="Production/HardwareReadings.cs" />
+    <Compile Include="../../../src/Monitor.App/Models/RemoteSession.cs" Link="Production/RemoteSession.cs" />
+    <Compile Include="../../../src/Monitor.App/Models/StatisticsModels.cs" Link="Production/StatisticsModels.cs" />
+  </ItemGroup>
+</Project>

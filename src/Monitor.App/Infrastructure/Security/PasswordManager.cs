@@ -1,7 +1,11 @@
+using System.Text;
+
 namespace Monitor.App.Infrastructure.Security;
 
 public class PasswordManager
 {
+    public static event Action? AdminPasswordChanged;
+
     public static string HashPassword(string password) => BCrypt.Net.BCrypt.HashPassword(password);
 
     public static bool VerifyPassword(string password, string hash)
@@ -18,10 +22,20 @@ public class PasswordManager
         return VerifyPassword(password, hash);
     }
 
+    public static string? ValidateNewAdminPassword(string? password)
+    {
+        if (password == null || password.Trim().Length < 8)
+            return "管理员密码至少 8 个字符。";
+        if (Encoding.UTF8.GetByteCount(password) > 72)
+            return "管理员密码最多 72 字节。";
+        return null;
+    }
+
     public static void SetAdminPassword(Config.AppSettings settings, string newPassword)
     {
         settings.AdminPasswordHash = HashPassword(newPassword);
         settings.Save();
+        AdminPasswordChanged?.Invoke();
     }
 
     public static bool ChangeAdminPassword(Config.AppSettings settings, string oldPassword, string newPassword)
@@ -35,12 +49,7 @@ public class PasswordManager
         => !string.IsNullOrEmpty(settings.AdminPasswordHash);
 
     public static bool CheckWebPassword(Config.AppSettings settings, string password)
-    {
-        if (!string.IsNullOrWhiteSpace(settings.WebServerPasswordHash))
-            return VerifyPassword(password, settings.WebServerPasswordHash);
-
-        return password == settings.WebServerPassword;
-    }
+        => IsWebPasswordSet(settings) && VerifyPassword(password, settings.WebServerPasswordHash);
 
     public static bool IsWebPasswordSet(Config.AppSettings settings)
         => !string.IsNullOrWhiteSpace(settings.WebServerPasswordHash);

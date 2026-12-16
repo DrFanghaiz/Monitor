@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);REMOTE_IDENTITY_FIX</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuConnectionObservation.cs" Link="Production/UuConnectionObservation.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuRestartIdentity.cs" Link="Production/UuRestartIdentity.cs" />
+    <None Update="Field459.txt" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.2.8" />
+    <Compile Include="../IdentityLifecycle/TestBoundaries.cs" Link="Fixtures/TestBoundaries.cs" />
+    <Compile Include="../IdentityLifecycle/PopupFixture.cs" Link="Fixtures/PopupFixture.cs" />
+    <Compile Include="../IdentityLifecycle/Resolver/TestBoundaries.cs" Link="Fixtures/ResolverBoundaries.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuFileOpenTracker.cs" Link="Production/UuFileOpenTracker.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuNetworkActivity.cs" Link="Production/UuNetworkActivity.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuUdpSnapshot.cs" Link="Production/UuUdpSnapshot.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/SunloginPopup*.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/WindowsOcrEngine.cs" Link="Production/WindowsOcrEngine.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/PeerIdentityResolver.cs" Link="Production/PeerIdentityResolver.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuPeerNameCache.cs" Link="Production/UuPeerNameCache.cs" />
+    <Compile Include="../../../src/Monitor.App/Services/RemoteMonitorService.cs" Link="Production/RemoteMonitorService.cs" />
+    <Compile Include="../../../src/Monitor.App/Ui/MiniOverlayState.cs" Link="Production/MiniOverlayState.cs" />
+    <Compile Include="../../../src/Monitor.App/Services/TimeFormat.cs" Link="Production/TimeFormat.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/Config/MemberDeviceBinding.cs" Link="Production/MemberDeviceBinding.cs" />
+    <Compile Include="../../../src/Monitor.App/Repositories/IRemoteSessionRepository.cs" Link="Production/IRemoteSessionRepository.cs" />
+    <Compile Include="../../../src/Monitor.App/Models/RemoteSession.cs" Link="Production/RemoteSession.cs" />
+    <Compile Include="../../../src/Monitor.App/Models/HistoryPage.cs" Link="Production/HistoryPage.cs" />
+  </ItemGroup>
+</Project>

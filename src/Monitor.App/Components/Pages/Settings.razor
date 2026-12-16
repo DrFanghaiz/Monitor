@@ -1,283 +1,947 @@
-@page "/settings"
+﻿@page "/settings"
 @namespace Monitor.App.Components.Pages
 @inject Infrastructure.Config.AppSettings AppSettings
 @inject Services.BackupService BackupService
+@inject Services.StatusService StatusService
 @inject Services.TunnelService TunnelService
 @inject Services.WebServerInfo WebServerInfo
 @inject Services.AppControlService AppControlService
+@inject Services.RemoteMonitorService RemoteMonitorService
+@inject Services.ComputeMonitorService ComputeMonitorService
+@inject Services.AdminUnlockSession UnlockSession
+@inject Microsoft.JSInterop.IJSRuntime JS
 @using Monitor.App.Infrastructure.Security
 @using Monitor.App.Infrastructure.Config
+@using Monitor.App.Ui
+@implements IDisposable
 
-<PageTitle>设置 · Monitor</PageTitle>
+<PageTitle>设置 · Sentinel</PageTitle>
 
-<div class="page settings-page">
+<div class="page settings-page" inert="@_bulkEditing">
     <header class="page-header">
-        <div>
-            <h1 class="page-title">
-                <span class="page-title-icon"><Icon Name="settings" Size="20" /></span>
-                系统设置
-            </h1>
-            <p class="page-subtitle">完成访问、发布和数据维护配置。</p>
-        </div>
+        <h1 class="page-title">设置</h1>
+        <span class="desk-search">
+            <input class="input preferences-search" type="search" aria-label="搜索设置" placeholder="搜索设置"
+                   @bind="_search" @bind:event="oninput" @bind:after="FilterSettings" disabled="@NavigationBusy" />
+            <kbd aria-hidden="true">/</kbd>
+        </span>
     </header>
-
-    <section class="settings-readiness">
-        <div class="readiness-head">
-            <div>
-                <h2>准备情况</h2>
-                <p>@GetIssueSummary()</p>
-            </div>
-            <span class="readiness-count @GetIssueTone()">@GetIssueCountText()</span>
-        </div>
-        <div class="readiness-grid">
-            @foreach (var item in GetReadinessItems())
+    @if (_settingsPageError.Length > 0)
+    {
+        <div class="inline-feedback is-err" role="alert">@_settingsPageError</div>
+    }
+    <div class="preferences-layout">
+        <nav class="preferences-nav" aria-label="设置分类">
+            @{
+                var g1 = Matches.Where(x => x.Group == 1).ToList();
+                var g2 = Matches.Where(x => x.Group == 2).ToList();
+            }
+            @foreach (var entry in g1)
             {
-                <div class="readiness-item @item.Tone">
-                    <span class="readiness-dot"></span>
-                    <div>
-                        <strong>@item.Title</strong>
-                        <span>@item.Value</span>
+                <button @key="entry.Id" type="button" aria-current="@(entry.Id == _sheet ? "page" : null)"
+                        disabled="@NavigationBusy" @onclick="() => SelectPane(entry.Id)">
+                    <Icon Name="@entry.Icon" Size="17" /><span>@entry.Title</span>
+                </button>
+            }
+            @if (g1.Count > 0 && g2.Count > 0)
+            {
+                <div class="pref-divider" aria-hidden="true"></div>
+            }
+            @foreach (var entry in g2)
+            {
+                <button @key="entry.Id" type="button" aria-current="@(entry.Id == _sheet ? "page" : null)"
+                        disabled="@NavigationBusy" @onclick="() => SelectPane(entry.Id)">
+                    <Icon Name="@entry.Icon" Size="17" /><span>@entry.Title</span>
+                </button>
+            }
+            @if (g1.Count == 0 && g2.Count == 0)
+            {
+                <div class="empty-state">无匹配设置</div>
+                <button type="button" class="preferences-link" @onclick="ClearSearch">清除搜索</button>
+            }
+        </nav>
+
+        <section @key="_sheet" hidden="@(!Matches.Any())" class="preferences-pane @(_sheet == "publish" ? "publish-sheet" : null)" aria-labelledby="settings-sheet-title">
+            @if (_sheet == "display")
+            {
+                <header class="settings-sheet-head">
+                    <div class="sheet-head-row">
+                        <h2 id="settings-sheet-title">常规与外观</h2>
+                        @if (_displayToast.Length > 0)
+                        {
+                            <span class="head-toast is-ok" role="status">@_displayToast</span>
+                        }
+                    </div>
+                </header>
+                <div class="settings-sheet-body">
+                    <div class="settings-group">
+                        <div class="settings-row">
+                            <div class="settings-row-main">
+                                <div class="settings-row-title">主题</div>
+                            </div>
+                            <div class="preferences-swatches" role="group" aria-label="主题">
+                                @foreach (var theme in new[] { "light", "dark" })
+                                {
+                                    <button type="button" data-theme-choice="@theme" aria-pressed="@Pressed(_theme == theme)" @onclick="() => SetTheme(theme)">
+                                        <span class="theme-preview @theme" aria-hidden="true"><i></i><b></b></span>
+                                        @(theme == "light" ? "浅色" : "深色")
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                        <div class="settings-row">
+                            <div class="settings-row-main">
+                                <div class="settings-row-title">界面密度</div>
+                            </div>
+                            <div class="task-seg" role="group" aria-label="界面密度">
+                                @foreach (var density in new[] { "comfortable", "compact" })
+                                {
+                                    <button class="task-seg-btn" type="button" aria-pressed="@Pressed(_density == density)" @onclick="() => SetDensity(density)">
+                                        @(density == "compact" ? "紧凑" : "舒适")
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="settings-group">
+                        <div class="settings-row">
+                            <div class="settings-row-main">
+                                <div class="settings-row-title">迷你悬浮窗</div>
+                                <div class="settings-row-sub">屏幕顶部显示占用状态，全屏自动避让</div>
+                            </div>
+                            <label class="switch">
+                                <input aria-label="迷你悬浮窗" type="checkbox" @bind="_miniWindow" @bind:after="SaveMiniWindow" />
+                                <span class="switch-track"><span class="switch-thumb"></span></span>
+                            </label>
+                        </div>
+                        <div class="hud-inside">
+                            <div class="hud-preview">
+                                @if (_miniWindow)
+                                {
+                                    var snapshot = StatusService.GetSummaryStatus();
+                                    var hud = MiniOverlayPresentation.From(snapshot, null, snapshot.RemoteControl.IdentityPending);
+                                    @if (hud.IsRemote || hud.Computing)
+                                    {
+                                        <span class="hud-sample"><i style="background:@hud.PrimaryColor"></i>@hud.SummaryPrimary@(hud.SummaryDuration.Length > 0 ? " · " + hud.SummaryDuration : "")</span>
+                                    }
+                                    else
+                                    {
+                                        <span>@(hud.HasSample ? "空闲时自动隐藏" : "等待监测数据")</span>
+                                    }
+                                }
+                                else
+                                {
+                                    <span>悬浮窗已关闭</span>
+                                }
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="settings-version">
+                        <div class="version-name">
+                            <img src="icons/sentinel.png" width="32" height="32" alt="" />
+                            <div>
+                                <strong>Sentinel @GetVersion()</strong>
+                                <div class="settings-row-sub">@(!string.IsNullOrEmpty(_releaseMessage) ? _releaseMessage : "Windows 桌面版")</div>
+                            </div>
+                        </div>
+                        <div class="version-actions">
+                            <a class="preferences-link" href="@Services.ReleaseCheck.ReleasesUrl" target="_blank" rel="noopener noreferrer">发布记录 <Icon Name="external-link" Size="13" /></a>
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="CheckReleaseAsync" disabled="@_checkingRelease">
+                                @(_checkingRelease ? "检查中…" : "检查更新")
+                            </button>
+                        </div>
                     </div>
                 </div>
             }
-        </div>
-    </section>
 
-    <div class="settings-layout">
-        <section class="card settings-access-card">
-            <div class="settings-card-head">
-                <div>
-                    <h2><Icon Name="key" Size="16" />账号与访问</h2>
-                    <p>先设置密码和登记码。</p>
-                </div>
-            </div>
-
-            <div class="settings-section">
-                <div class="settings-section-head">
-                    <div>
-                        <h3>管理员密码</h3>
-                        <p>用于本机管理操作。</p>
+            @if (_sheet == "monitor")
+            {
+                var processes = AppSettings.ComputeJobProcesses;
+                var webhookEnabled = !string.IsNullOrEmpty(AppSettings.StoredMonitorWebhook);
+                var monToast = _monitorTab == 0
+                    ? (_monitorError.Length > 0 ? (_monitorError, true) : (_monitorMsg, false))
+                    : (_webhookError.Length > 0 ? (_webhookError, true) : (_webhookMessage, false));
+                <header class="settings-sheet-head">
+                    <div class="sheet-head-row">
+                        <h2 id="settings-sheet-title">监测与保护</h2>
+                        @if (monToast.Item1.Length > 0)
+                        {
+                            <span class="head-toast @(monToast.Item2 ? "is-err" : "is-ok")" role="@(monToast.Item2 ? "alert" : "status")">@monToast.Item1</span>
+                        }
                     </div>
-                    <span class="badge @(PasswordManager.IsPasswordSet(AppSettings) ? "badge-success" : "badge-danger")">
-                        @(PasswordManager.IsPasswordSet(AppSettings) ? "已设置" : "默认")
-                    </span>
-                </div>
-                <div class="settings-action-row settings-action-row-three">
-                    <label class="field">
-                        <span class="field-label">当前密码</span>
-                        <input class="input" type="password" @bind="_adminOldPwd" @bind:event="oninput" placeholder="输入当前密码" autocomplete="current-password" />
-                    </label>
-                    <label class="field">
-                        <span class="field-label">新密码</span>
-                        <input class="input" type="password" @bind="_adminNewPwd" @bind:event="oninput" placeholder="输入新密码" autocomplete="new-password" />
-                    </label>
-                    <button class="btn btn-primary" @onclick="ChangeAdminPassword" disabled="@(!CanChangeAdminPassword || _adminNewPwd.Trim().Length < 8)">
-                        <Icon Name="key" Size="15" />
-                        保存
-                    </button>
-                </div>
-                @if (!string.IsNullOrEmpty(_adminMsg))
-                {
-                    <div class="message">@_adminMsg</div>
-                }
-            </div>
-
-            <div class="settings-section">
-                <div class="settings-section-head">
-                    <div>
-                        <h3>Web 访问密码</h3>
-                        <p>用于访问受保护接口。</p>
+                </header>
+                <div class="settings-sheet-body">
+                    <div class="task-seg preferences-tabs" role="group" aria-label="监测与保护选项">
+                        <button type="button" class="task-seg-btn" aria-pressed="@Pressed(_monitorTab == 0)" @onclick="() => _monitorTab = 0">监测规则</button>
+                        <button type="button" class="task-seg-btn" aria-pressed="@Pressed(_monitorTab == 1)" @onclick="() => _monitorTab = 1">状态通知</button>
                     </div>
-                    <span class="badge @(PasswordManager.IsWebPasswordSet(AppSettings) ? "badge-success" : "badge-warning")">
-                        @(PasswordManager.IsWebPasswordSet(AppSettings) ? "已设置" : "默认")
-                    </span>
-                </div>
-                <div class="settings-action-row">
-                    <label class="field">
-                        <span class="field-label">新密码</span>
-                        <input class="input" type="password" @bind="_webPwd" @bind:event="oninput" placeholder="输入 Web 访问密码" autocomplete="new-password" />
-                    </label>
-                    <button class="btn btn-primary" @onclick="ChangeWebPassword" disabled="@(_webPwd.Trim().Length < 6)">
-                        <Icon Name="key" Size="15" />
-                        保存
-                    </button>
-                </div>
-                @if (!string.IsNullOrEmpty(_webMsg))
-                {
-                    <div class="message">@_webMsg</div>
-                }
-            </div>
 
-            <div class="settings-section">
-                <div class="settings-section-head">
-                    <div>
-                        <h3>操作人登记码</h3>
-                        <p>远程使用者在网页登记姓名时使用。</p>
-                    </div>
-                    <span class="badge @(PasswordManager.HasOperatorRegistrationKey(AppSettings) ? "badge-success" : "badge-warning")">
-                        @(PasswordManager.HasOperatorRegistrationKey(AppSettings) ? "已设置" : "未设置")
-                    </span>
-                </div>
-                <div class="settings-action-row">
-                    <label class="field">
-                        <span class="field-label">新登记码</span>
-                        <input class="input" @bind="_regKey" @bind:event="oninput" placeholder="至少 8 个字符" autocomplete="off" />
-                    </label>
-                    <button class="btn btn-primary" @onclick="SetRegistrationKey" disabled="@(string.IsNullOrWhiteSpace(_regKey) || _regKey.Trim().Length < 8)">
-                        <Icon Name="key" Size="15" />
-                        保存
-                    </button>
-                </div>
-                @if (!string.IsNullOrEmpty(_regMsg))
-                {
-                    <div class="message">@_regMsg</div>
-                }
-            </div>
-        </section>
-
-        <div class="settings-side-stack">
-            <section class="card settings-cloud-card">
-                <div class="settings-card-head">
-                    <div>
-                        <h2><Icon Name="globe" Size="16" />公网发布</h2>
-                        <p>让别人通过固定网址查看状态。</p>
-                    </div>
-                    <span class="badge @GetTunnelBadgeClass()">@GetTunnelShortStatus()</span>
-                </div>
-
-                <label class="field settings-domain-field">
-                    <span class="field-label">固定访问域名</span>
-                    <input class="input" @bind="_cloudflareHostname" @bind:event="oninput"
-                           placeholder="monitor.fanghaiz.top" autocomplete="off" />
-                </label>
-
-                <div class="settings-cloud-actions">
-                    <button class="btn btn-ghost" @onclick="StartCloudflareLogin" disabled="@_cloudflareBusy">
-                        <Icon Name="external-link" Size="15" />
-                        授权
-                    </button>
-                    <button class="btn btn-primary" @onclick="ConfigureCloudflare" disabled="@(!CanConfigureCloudflare || _cloudflareBusy)">
-                        <Icon Name="globe" Size="15" />
-                        @(_cloudflareBusy ? "处理中" : "配置并启动")
-                    </button>
-                </div>
-
-                <div class="settings-detail-grid">
-                    <span>当前域名</span><strong>@(string.IsNullOrWhiteSpace(AppSettings.CloudflareHostname) ? "未配置" : AppSettings.CloudflareHostname)</strong>
-                    <span>隧道名称</span><strong>@AppSettings.CloudflareTunnelName</strong>
-                    <span>访问地址</span><strong>@GetPublicUrlText()</strong>
-                </div>
-
-                @if (!string.IsNullOrEmpty(GetTunnelError()))
-                {
-                    <div class="settings-inline-error">@GetTunnelError()</div>
-                }
-                @if (!string.IsNullOrEmpty(_cloudflareMsg))
-                {
-                    <div class="message">@_cloudflareMsg</div>
-                }
-            </section>
-
-            <section class="card settings-data-card">
-                    <div class="settings-card-head">
-                        <div>
-                            <h2><Icon Name="database" Size="16" />数据与系统</h2>
-                            <p>备份和本机路径。</p>
-                    </div>
-                    <button class="btn btn-ghost" @onclick="CreateBackup" disabled="@_backupBusy">
-                        <Icon Name="database" Size="15" />
-                        @(_backupBusy ? "备份中" : "立即备份")
-                    </button>
-                </div>
-
-                @if (!_backups.Any())
-                {
-                    <div class="empty-state">暂无备份。</div>
-                }
-                else
-                {
-                    var latestBackup = _backups[0];
-                    <div class="settings-backup-summary">
-                        <div>
-                            <span>最近备份</span>
-                            <strong>@latestBackup.Created</strong>
-                        </div>
-                        <div>
-                            <span>类型</span>
-                            <strong>@(latestBackup.IsManual ? "手动" : "自动") · @FormatFileSize(latestBackup.Size)</strong>
-                        </div>
-                        <div>
-                            <span>备份数量</span>
-                            <strong>@_backups.Count 个</strong>
-                        </div>
-                    </div>
-                }
-
-                @if (!string.IsNullOrEmpty(_backupMsg))
-                {
-                    <div class="message">@_backupMsg</div>
-                }
-
-                <div class="settings-system-grid">
-                    <span>数据目录</span><strong>@AppPaths.DataDirectory</strong>
-                    <span>备份目录</span><strong>@AppSettings.BackupPath</strong>
-                    <span>自动备份</span><strong>@(AppSettings.AutoBackup ? "启用" : "停用")</strong>
-                    <span>保留时间</span><strong>@AppSettings.BackupRetentionDays 天</strong>
-                    <span>远程检测</span><strong>@(AppSettings.RemoteMonitorEnabled ? "启用" : "停用")</strong>
-                    <span>Web 端口</span><strong>@AppSettings.WebServerPort</strong>
-                </div>
-
-                <div class="settings-section settings-danger-section">
-                    <div class="settings-section-head">
-                        <div>
-                            <h3>恢复出厂设置</h3>
-                            <p>清空本机数据并重新打开程序。</p>
-                        </div>
-                        <span class="badge badge-danger">危险操作</span>
-                    </div>
-                    <div class="settings-action-row settings-action-row-three">
-                        <label class="field">
-                            <span class="field-label">当前管理员密码</span>
-                            <input class="input" type="password" @bind="_factoryResetPassword" @bind:event="oninput" placeholder="输入当前密码" autocomplete="current-password" />
-                        </label>
-                        <div class="field">
-                            <span class="field-label">将会清空</span>
-                            <div class="field-hint">配置、记录、预约、远程会话、备份</div>
-                        </div>
-                        <button class="btn btn-danger" @onclick="FactoryReset" disabled="@(!CanFactoryReset)">
-                            <Icon Name="alert-triangle" Size="15" />
-                            @(_factoryResetConfirming ? "再次确认" : "恢复出厂")
-                        </button>
-                    </div>
-                    @if (!string.IsNullOrEmpty(_factoryResetMsg))
+                    @if (_monitorTab == 0)
                     {
-                        <div class="message critical-action">@_factoryResetMsg</div>
+                        <div class="settings-group">
+                            <div class="settings-row">
+                                <div class="settings-row-main">
+                                    <div class="settings-row-title">远程控制监测</div>
+                                    <div class="settings-row-sub">识别 UU远程、向日葵、ToDesk 会话</div>
+                                </div>
+                                <label class="switch">
+                                    <input aria-label="远程控制监测" type="checkbox" checked="@_remoteMonitorEnabled" disabled="@_remoteToggleBusy" @onchange="ToggleRemoteMonitor" />
+                                    <span class="switch-track"><span class="switch-thumb"></span></span>
+                                </label>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-row-main">
+                                    <div class="settings-row-title">计算任务监测</div>
+                                    <div class="settings-row-sub">追踪白名单进程与运行环境</div>
+                                </div>
+                                <label class="switch">
+                                    <input aria-label="计算任务监测" type="checkbox" @bind="_computeMonitorEnabled" @bind:after="SaveComputeMonitor" />
+                                    <span class="switch-track"><span class="switch-thumb"></span></span>
+                                </label>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-row-main">
+                                    <div class="settings-row-title">关机与重启保护</div>
+                                    <div class="settings-row-sub">存在计算任务时阻止误关机</div>
+                                </div>
+                                <label class="switch">
+                                    <input aria-label="关机与重启保护" type="checkbox" @bind="_shutdownGuardEnabled" @bind:after="SaveShutdownGuard" />
+                                    <span class="switch-track"><span class="switch-thumb"></span></span>
+                                </label>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-row-main">
+                                    <label class="settings-row-title" for="uu-local-name">本机 UU 设备名</label>
+                                    <div class="settings-row-sub">仅与计算机名不同时填写</div>
+                                </div>
+                                <input id="uu-local-name" class="input uu-name-input" maxlength="60" @bind="_uuLocalDeviceName" @bind:event="oninput"
+                                       @onblur="SaveUuLocalDeviceName" @onkeydown="OnUuNameKey" placeholder="留空使用计算机名" autocomplete="off" />
+                            </div>
+                        </div>
+
+                        <div class="preferences-heading">
+                            <h3>计算进程白名单 <small>@processes.Count 个</small></h3>
+                            <div class="heading-actions">
+                                <button type="button" class="preferences-link" @onclick="BeginBulk">批量编辑</button>
+                                <button type="button" class="preferences-link" @onclick="RestoreDefaultProcessWhitelist">恢复默认</button>
+                            </div>
+                        </div>
+                        <div class="process-editor settings-group">
+                            <form class="publish-inline-input" @onsubmit="AddProcesses" @onsubmit:preventDefault>
+                                <input class="input" aria-label="新增进程" placeholder="输入进程名（自动忽略 .exe），回车添加" @bind="_newProcess" @bind:event="oninput" autocomplete="off" />
+                                <button class="btn btn-secondary" type="submit" disabled="@string.IsNullOrWhiteSpace(_newProcess)"><Icon Name="plus" Size="15" />添加</button>
+                            </form>
+                            <ul class="process-whitelist compact">
+                                @foreach (var name in processes)
+                                {
+                                    <li @key="name">
+                                        <span title="@name">@name</span>
+                                        <button type="button" aria-label="@($"移除 {name}")" @onclick="() => RemoveProcess(name)">×</button>
+                                    </li>
+                                }
+                            </ul>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="settings-group">
+                            <div class="settings-row">
+                                <div class="settings-row-main">
+                                    <div class="settings-row-title">Webhook 状态通知</div>
+                                    <div class="settings-row-sub">远控冲突或设备恢复可连接时推送</div>
+                                </div>
+                                <label class="switch">
+                                    <input @key="_webhookSwitchKey" aria-label="启用状态通知" type="checkbox" checked="@webhookEnabled" disabled="@_webhookTesting" @onchange="ToggleWebhookSwitch" />
+                                    <span class="switch-track"><span class="switch-thumb"></span></span>
+                                </label>
+                            </div>
+                            <div class="p-block">
+                                <label class="field-label" for="webhook-address">接收地址</label>
+                                <div class="publish-inline-input" style="margin-top:8px">
+                                    <input class="input" id="webhook-address" type="password" autocomplete="new-password" @bind="_webhookAddress" @bind:event="oninput"
+                                           placeholder="@(webhookEnabled ? "已保存接收地址（留空可直接测试）" : "https://example.com/webhook")" disabled="@_webhookTesting" />
+                                    <button type="button" class="btn btn-secondary" @onclick="TestWebhookAsync"
+                                            disabled="@(_webhookTesting || (!webhookEnabled && string.IsNullOrWhiteSpace(_webhookAddress)))">@(_webhookTesting ? "发送中…" : "测试")</button>
+                                    <button type="button" class="btn btn-primary" @onclick="() => SaveWebhook(true)"
+                                            disabled="@(_webhookTesting || string.IsNullOrWhiteSpace(_webhookAddress))">保存</button>
+                                </div>
+                            </div>
+                        </div>
+                        <details class="publish-tech-details">
+                            <summary>推送 JSON 格式</summary>
+                            <pre class="publish-tech-pre">{"kind":"available","at":"2026-12-14T22:45:23Z","message":"已恢复可连接"}</pre>
+                            <p class="settings-hint">接收端需支持 JSON，at 为 UTC 时间；群机器人可通过转发服务转换。</p>
+                        </details>
                     }
                 </div>
-            </section>
-        </div>
+            }
+
+            @if (_sheet == "publish")
+            {
+                var ts = TunnelService.GetStatus();
+                var tunnelConfiguring = _cloudflareBusy || ts.Configuring;
+                var controlsBusy = tunnelConfiguring || _stoppingTunnel;
+                var savedFixed = TunnelService.HasSavedFixedTunnelConfig();
+                var legacyTunnel = AppSettings.CloudflareTunnelName == "monitor"
+                    && !string.IsNullOrWhiteSpace(AppSettings.CloudflareTunnelId);
+                var isDirty = _quickTunnel != AppSettings.CloudflareUseQuickTunnel
+                    || (!_quickTunnel && !string.Equals(_cloudflareHostname.Trim(), AppSettings.CloudflareHostname.Trim(), StringComparison.OrdinalIgnoreCase))
+                    || _isolateTunnel;
+                var startSaved = !isDirty && savedFixed && !_reconfigureTunnel;
+                var reconnect = _quickTunnel
+                    ? AppSettings.CloudflareUseQuickTunnel && (ts.Running || AppSettings.TunnelEnabled)
+                    : startSaved && (ts.Running || AppSettings.TunnelEnabled);
+                var baseUrl = ts.PublicUrl ?? ts.LastVerifiedUrl ?? ts.ConfiguredUrl;
+                var url = Uri.TryCreate(baseUrl, UriKind.Absolute, out var publicAddress)
+                    && publicAddress.Scheme is "http" or "https" ? baseUrl!.TrimEnd('/') : null;
+                if (_publishActionFailed)
+                {
+                    ts.Error = _cloudflareMsg;
+                    ts.HealthState = "error";
+                }
+                else if (_cloudflareBusy && ts.HealthState == "idle")
+                {
+                    ts.HealthState = "starting";
+                }
+                var diag = TunnelDiagnostics.Describe(ts, AppSettings, _hasOriginCert);
+                var localRoot = $"http://127.0.0.1:{WebServerInfo.Port}";
+                var pubToast = _webError.Length > 0 ? (_webError, true)
+                    : WebServerInfo.Error is { Length: > 0 } wErr ? (wErr, true)
+                    : _publicVisibilityMessage.Length > 0 ? (_publicVisibilityMessage, _publicVisibilityError)
+                    : _clipboardMessage.Length > 0 ? (_clipboardMessage, false)
+                    : _webMsg.Length > 0 ? (_webMsg, false)
+                    : ("", false);
+
+                <header class="settings-sheet-head">
+                    <div class="sheet-head-row">
+                        <h2 id="settings-sheet-title">访问与公网</h2>
+                        @if (pubToast.Item1.Length > 0)
+                        {
+                            <span class="head-toast @(pubToast.Item2 ? "is-err" : _webBusy ? "is-info" : "is-ok")" role="@(pubToast.Item2 ? "alert" : "status")">@pubToast.Item1</span>
+                        }
+                    </div>
+                </header>
+                <div class="settings-sheet-body">
+                    <section class="publish-status-card is-@diag.StateKind" aria-label="公网连接状态">
+                        <div class="publish-status-head">
+                            <div class="publish-state">
+                                <strong role="status"><span class="publish-dot" aria-hidden="true"></span>@diag.BadgeText</strong>
+                                <div class="band-sub">
+                                    @if (url != null)
+                                    {
+                                        <code title="@url">@url</code>
+                                        <button type="button" class="preferences-link" @onclick="() => CopyPublishTextAsync(url, false)" disabled="@_copiedUrl">@(_copiedUrl ? "已复制" : "复制")</button>
+                                        <a class="preferences-link" href="@url" target="_blank" rel="noopener noreferrer">预览</a>
+                                    }
+                                    @if (ts.Running)
+                                    {
+                                        <span>· @ts.ActiveConnections 通道</span>
+                                    }
+                                    else if (url == null)
+                                    {
+                                        <span>本地 Web @(WebServerInfo.Enabled ? $"运行中 ({WebServerInfo.Port})" : "已停止")</span>
+                                    }
+                                </div>
+                            </div>
+                            <div class="band-actions">
+                                @if (ts.Running && diag.SuggestedAction != TunnelDiagnosticAction.ProbeNow && diag.SuggestedAction != TunnelDiagnosticAction.Reconfigure)
+                                {
+                                    <button type="button" class="btn btn-secondary btn-sm" @onclick="CheckPublicHealthNow" disabled="@(controlsBusy || ts.Probing)">@(ts.Probing ? "检测中…" : "检测")</button>
+                                }
+                                @if (AppSettings.TunnelEnabled || ts.Running || tunnelConfiguring)
+                                {
+                                    <button type="button" class="btn btn-secondary btn-sm publish-stop" @onclick="StopPublicTunnel" disabled="@_stoppingTunnel">停止</button>
+                                }
+                            </div>
+                        </div>
+                        @if (_stoppingTunnel || (!string.IsNullOrEmpty(_cloudflareMsg) && (tunnelConfiguring || (diag.Headline == null && (!_configurationSubmitted || ts.HealthState == "starting")))))
+                        {
+                            <div class="publish-progress" role="status">@(_stoppingTunnel ? "正在停止公网发布…" : _cloudflareMsg)</div>
+                        }
+                        @if (_authorizationUrl.Length > 0 && _cloudflareBusy)
+                        {
+                            <label class="field" style="margin-top:8px"><span class="field-label">浏览器未打开？复制以下授权地址（请勿分享）</span><input class="input" readonly value="@_authorizationUrl" /></label>
+                        }
+                        @if (diag.Headline != null)
+                        {
+                            <div class="publish-diag">
+                                <strong class="publish-diag-title">@diag.Headline</strong>
+                                <p class="publish-diag-advice">@diag.Advice</p>
+                                @if (diag.SuggestedAction != TunnelDiagnosticAction.None)
+                                {
+                                    <div class="publish-diag-actions">
+                                        <button type="button" class="btn btn-primary btn-sm" @onclick="() => RunDiagnosticAction(diag.SuggestedAction)" disabled="@(controlsBusy || (diag.SuggestedAction == TunnelDiagnosticAction.ProbeNow && ts.Probing))">@diag.SuggestedActionLabel</button>
+                                        @if (diag.SuggestedAction == TunnelDiagnosticAction.Reconfigure && ts.Running)
+                                        {
+                                            <button type="button" class="btn btn-secondary btn-sm" @onclick="CheckPublicHealthNow" disabled="@(controlsBusy || ts.Probing)">立即复测</button>
+                                        }
+                                        else if (diag.SuggestedAction == TunnelDiagnosticAction.Authorize && !_quickTunnel && CanConfigureCloudflare)
+                                        {
+                                            <button type="button" class="btn btn-secondary btn-sm" @onclick="ConfigureCloudflare" disabled="@controlsBusy">重新配置</button>
+                                        }
+                                    </div>
+                                }
+                                <details class="publish-tech-details">
+                                    <summary>技术诊断</summary>
+                                    <pre class="publish-tech-pre">@diag.TechnicalDetails</pre>
+                                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CopyPublishTextAsync(diag.TechnicalDetails, true)" disabled="@_copiedDiag">@(_copiedDiag ? "已复制" : "复制诊断")</button>
+                                </details>
+                            </div>
+                        }
+                    </section>
+
+                    <div class="pref-subbar">
+                        <div class="task-seg preferences-tabs" role="group" aria-label="访问与公网选项">
+                            @foreach (var tab in new[] { "服务与连接", "访客可见内容", "高级与排障" })
+                            {
+                                <button type="button" class="task-seg-btn" aria-pressed="@Pressed(_publishTab == tab)" @onclick="() => _publishTab = tab">@tab</button>
+                            }
+                        </div>
+                        @if (_publishTab == "访客可见内容" && WebServerInfo.Enabled)
+                        {
+                            <a class="btn btn-secondary btn-sm" href="@localRoot" target="_blank" rel="noopener noreferrer">预览访客页</a>
+                        }
+                    </div>
+
+                    @if (_publishTab == "服务与连接")
+                    {
+                        <div class="settings-group">
+                            <div class="settings-row">
+                                <div class="settings-row-main">
+                                    <div class="settings-row-title">本地 Web 服务</div>
+                                    <div class="settings-row-sub">仅监听 127.0.0.1，公网发布依赖此服务</div>
+                                </div>
+                                <div class="inline-ctrl">
+                                    @if (_webEnabled)
+                                    {
+                                        <span>端口</span>
+                                        <input @key="_webInputKey" class="input inline-num" aria-label="监听端口" type="number" min="1024" max="65535"
+                                               value="@_webPort" disabled="@_webBusy"
+                                               @onchange="OnWebPortChangedAsync" />
+                                    }
+                                    <label class="switch">
+                                        <input @key="_webInputKey" type="checkbox" aria-label="启用本地 Web 服务" checked="@_webEnabled" disabled="@_webBusy" @onchange="ToggleWebEnabledAsync" />
+                                        <span class="switch-track"><span class="switch-thumb"></span></span>
+                                    </label>
+                                </div>
+                            </div>
+                            @if (WebServerInfo.Enabled)
+                            {
+                                <div class="p-local-row">
+                                    <span>状态页</span><code>@localRoot</code>
+                                    <button type="button" class="preferences-link" @onclick="() => CopyWebUrlAsync(localRoot)">复制</button>
+                                    <a class="preferences-link" href="@localRoot" target="_blank" rel="noopener noreferrer">预览</a>
+                                    <span class="sep">|</span>
+                                    <span>设备管理</span>
+                                    <a class="preferences-link" href="@($"{localRoot}/admin/devices")" target="_blank" rel="noopener noreferrer">预览</a>
+                                </div>
+                            }
+                        </div>
+
+                        <div class="settings-group">
+                            <div class="settings-row">
+                                <div class="settings-row-main">
+                                    <div class="settings-row-title">公网访问方式</div>
+                                </div>
+                                <div class="task-seg" role="group" aria-label="发布方式">
+                                    <button type="button" class="task-seg-btn" aria-pressed="@Pressed(!_quickTunnel)" disabled="@controlsBusy" @onclick="() => _quickTunnel = false">固定域名</button>
+                                    <button type="button" class="task-seg-btn" aria-pressed="@Pressed(_quickTunnel)" disabled="@controlsBusy" @onclick="() => { _quickTunnel = true; _isolateTunnel = false; }">临时地址</button>
+                                </div>
+                            </div>
+                            <div class="p-block">
+                                @if (_quickTunnel)
+                                {
+                                    <span class="settings-hint">免域名和授权，每次启动自动分配临时地址。</span>
+                                }
+                                else
+                                {
+                                    @if (!_hasOriginCert && !savedFixed)
+                                    {
+                                        <div class="publish-auth-bar" style="margin-bottom:10px">
+                                            <span>首次配置需先授权 Cloudflare 账号</span>
+                                            <button type="button" class="btn btn-secondary btn-sm" @onclick="StartCloudflareLogin" disabled="@controlsBusy">Cloudflare 授权</button>
+                                        </div>
+                                    }
+                                    <label class="field">
+                                        <span class="field-label">固定域名</span>
+                                        <input class="input" @bind="_cloudflareHostname" @bind:event="oninput" placeholder="status.example.com" autocomplete="off" disabled="@controlsBusy" />
+                                    </label>
+                                    @if (!string.IsNullOrWhiteSpace(AppSettings.CloudflareTunnelId))
+                                    {
+                                        <label class="p-check">
+                                            <input type="checkbox" @bind="_isolateTunnel" disabled="@controlsBusy" />
+                                            <span>为此设备创建独立隧道（@(legacyTunnel ? "旧隧道名可能共用，请填写新子域名" : "需填写新子域名")）</span>
+                                        </label>
+                                    }
+                                }
+                            </div>
+                            <div class="p-card-foot">
+                                @if (reconnect)
+                                {
+                                    var calmReconnect = diag.Headline != null && diag.SuggestedAction != TunnelDiagnosticAction.None;
+                                    <button type="button" class="btn @(calmReconnect ? "btn-secondary" : "btn-primary") btn-sm" @onclick="ReconnectTunnel" disabled="@(controlsBusy || !_webEnabled)">保存并重连</button>
+                                }
+                                else if (!_quickTunnel && startSaved)
+                                {
+                                    <button type="button" class="btn btn-primary btn-sm" @onclick="ReconnectTunnel" disabled="@(controlsBusy || !_webEnabled)">启动公网</button>
+                                }
+                                else
+                                {
+                                    <button type="button" class="btn btn-primary btn-sm" @onclick="ConfigureCloudflare" disabled="@(controlsBusy || !_webEnabled || (!_quickTunnel && !CanConfigureCloudflare))">
+                                        @(tunnelConfiguring ? "处理中…" : _quickTunnel ? "启动随机地址" : "配置并启动")
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    }
+                    else if (_publishTab == "访客可见内容")
+                    {
+                        <div class="settings-group">
+                            <div class="p-card-head">
+                                <h3>访客可见字段</h3>
+                                <span class="settings-hint" style="margin:0">默认仅显示占用状态与进程数</span>
+                            </div>
+                            <div class="publish-checks inside">
+                                <label><input type="checkbox" @bind:get="AppSettings.PublishOperatorNames" @bind:set="v => SavePublicVisibility(v, AppSettings.PublishOperatorNames, x => AppSettings.PublishOperatorNames = x)" /> 远控使用人和任务归属</label>
+                                <label><input type="checkbox" @bind:get="AppSettings.PublishComputeDetails" @bind:set="v => SavePublicVisibility(v, AppSettings.PublishComputeDetails, x => AppSettings.PublishComputeDetails = x)" /> 计算任务明细</label>
+                                <label><input type="checkbox" @bind:get="AppSettings.PublishRemoteHistory" @bind:set="v => SavePublicVisibility(v, AppSettings.PublishRemoteHistory, x => AppSettings.PublishRemoteHistory = x)" /> 远控时间和最近记录</label>
+                                <label><input type="checkbox" @bind:get="AppSettings.PublishSystemUsage" @bind:set="v => SavePublicVisibility(v, AppSettings.PublishSystemUsage, x => AppSettings.PublishSystemUsage = x)" /> 整机 CPU 与内存使用率</label>
+                                <label><input type="checkbox" @bind:get="AppSettings.PublishGpuMemory" @bind:set="v => SavePublicVisibility(v, AppSettings.PublishGpuMemory, x => AppSettings.PublishGpuMemory = x)" /> 显卡名称和可用显存</label>
+                            </div>
+                        </div>
+                        <div class="settings-group">
+                            <div class="p-block">
+                                <label class="field-label" for="publish-coordination-url">团队协调入口 <span class="settings-hint" style="display:inline;margin-left:4px">选填</span></label>
+                                <div class="publish-inline-input" style="margin-top:8px">
+                                    <input class="input" id="publish-coordination-url" type="url" maxlength="2048" placeholder="https://…" @bind="_coordinationAddress" @bind:event="oninput" />
+                                    <button type="button" class="btn btn-secondary" @onclick="SaveCoordinationAddress">保存</button>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="settings-group">
+                            <div class="settings-row">
+                                <div class="settings-row-main">
+                                    <label class="settings-row-title" for="cf-protocol">传输协议</label>
+                                    <div class="settings-row-sub">切换后自动重连隧道</div>
+                                </div>
+                                <select id="cf-protocol" class="input proto-select" value="@_cloudflareProtocol" @onchange="e => SwitchProtocolAndReconnectAsync(e.Value!.ToString()!)" disabled="@controlsBusy">
+                                    <option value="auto">自动（默认）</option>
+                                    <option value="http2">HTTP/2 兼容</option>
+                                </select>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-row-main">
+                                    <div class="settings-row-title">无人登录自动恢复</div>
+                                    <div class="settings-row-sub">@(_bootServiceRegistered ? "开机后台服务" : "可在安装时启用开机服务")</div>
+                                </div>
+                                <span class="settings-row-value @(_bootServiceRegistered ? "ok-text" : "")">@(_bootServiceRegistered ? (string.IsNullOrWhiteSpace(AppSettings.BootPublicationStatus) ? "已启用" : AppSettings.BootPublicationStatus) : "未启用")</span>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-row-main">
+                                    <div class="settings-row-title">Cloudflare 授权</div>
+                                    <div class="settings-row-sub" title="@Services.TunnelService.GetOriginCertPath()">@(_hasOriginCert ? "已授权（更换账号前请先重命名 cert.pem）" : "未检测到授权证书")</div>
+                                </div>
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="StartCloudflareLogin" disabled="@controlsBusy">@(_hasOriginCert ? "重新授权" : "授权")</button>
+                            </div>
+                        </div>
+                        @if (diag.Headline == null && !string.IsNullOrWhiteSpace(diag.TechnicalDetails))
+                        {
+                            <details class="publish-tech-details">
+                                <summary>技术诊断</summary>
+                                <pre class="publish-tech-pre">@diag.TechnicalDetails</pre>
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CopyPublishTextAsync(diag.TechnicalDetails, true)" disabled="@_copiedDiag">@(_copiedDiag ? "已复制" : "复制诊断")</button>
+                            </details>
+                        }
+                    }
+                </div>
+            }
+
+            @if (_sheet == "security")
+            {
+                var pwdSet = PasswordManager.IsPasswordSet(AppSettings);
+                var secToast = !string.IsNullOrEmpty(_adminMsg) ? (_adminMsg, true)
+                    : _adminSaved.Length > 0 ? (_adminSaved, false)
+                    : !string.IsNullOrEmpty(_factoryResetMsg) ? (_factoryResetMsg, !_factoryResetBusy)
+                    : ("", false);
+                <header class="settings-sheet-head">
+                    <div class="sheet-head-row">
+                        <h2 id="settings-sheet-title">安全与权限</h2>
+                        @if (secToast.Item1.Length > 0)
+                        {
+                            <span class="head-toast @(secToast.Item2 ? "is-err" : _factoryResetBusy ? "is-info" : "is-ok")" role="@(secToast.Item2 ? "alert" : "status")">@secToast.Item1</span>
+                        }
+                    </div>
+                </header>
+                <div class="settings-sheet-body">
+                    <div class="settings-group">
+                        <div class="p-card-head">
+                            <h3>管理员密码</h3>
+                            <span class="p-badge @(pwdSet ? "" : "warn")">@(pwdSet ? "已设置" : "未设置")</span>
+                        </div>
+                        <div class="p-block">
+                            <label class="field">
+                                <span class="field-label">当前密码</span>
+                                <input class="input" type="password" @bind="_adminOldPwd" @bind:event="oninput" @bind:after="() => _adminMsg = _adminSaved = string.Empty" placeholder="输入当前密码" autocomplete="current-password" />
+                            </label>
+                            <div class="p-form-row">
+                                <label class="field">
+                                    <span class="field-label">新密码</span>
+                                    <input class="input" type="password" @bind="_adminNewPwd" @bind:event="oninput" @bind:after="() => _adminMsg = _adminSaved = string.Empty" placeholder="8–72 位字符" autocomplete="new-password" />
+                                </label>
+                                <label class="field">
+                                    <span class="field-label">确认新密码</span>
+                                    <input class="input" type="password" @bind="_adminConfirmPwd" @bind:event="oninput" @bind:after="() => _adminMsg = _adminSaved = string.Empty" placeholder="再次输入新密码" autocomplete="new-password" />
+                                </label>
+                            </div>
+                            @if (AdminPasswordHint is { } hint)
+                            {
+                                <div class="inline-feedback is-err" style="margin-top:8px" role="status">@hint</div>
+                            }
+                        </div>
+                        <div class="p-card-foot">
+                            <button type="button" class="btn btn-primary btn-sm" @onclick="ChangeAdminPassword" disabled="@(!CanChangeAdminPassword)">保存密码</button>
+                        </div>
+                    </div>
+
+                    <div class="p-danger-zone">
+                        <div>
+                            <strong>恢复出厂设置</strong>
+                            <small>永久清空配置、历史记录、成员绑定与本地备份并重启。</small>
+                        </div>
+                        <button type="button" class="btn btn-danger-outline btn-sm" disabled="@_factoryResetBusy" @onclick="() => { _resetOpen = !_resetOpen; ResetFactoryConfirmation(); }">
+                            @(_resetOpen ? "收起" : "恢复出厂")
+                        </button>
+                        @if (_resetOpen)
+                        {
+                            <div class="p-danger-body">
+                                <label class="field-label" for="reset-pwd">验证管理员密码以继续</label>
+                                <div class="publish-inline-input" style="margin-top:8px">
+                                    <input id="reset-pwd" class="input" type="password" @bind="_factoryResetPassword" @bind:event="oninput" @bind:after="ResetFactoryConfirmation"
+                                           disabled="@_factoryResetBusy" placeholder="输入当前管理员密码" autocomplete="current-password" />
+                                    <button type="button" class="btn btn-danger btn-sm" @onclick="FactoryReset" disabled="@(!CanFactoryReset)">
+                                        @(_factoryResetConfirming ? "再次确认" : "确认重置")
+                                    </button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+
+            @if (_sheet == "backup")
+            {
+                var bkToast = _backupError.Length > 0 ? (_backupError, true) : (_backupMsg, false);
+                <header class="settings-sheet-head">
+                    <div class="sheet-head-row">
+                        <h2 id="settings-sheet-title">备份与还原</h2>
+                        @if (bkToast.Item1.Length > 0)
+                        {
+                            <span class="head-toast @(bkToast.Item2 ? "is-err" : _backupBusy ? "is-info" : "is-ok")" role="@(bkToast.Item2 ? "alert" : "status")">@bkToast.Item1</span>
+                        }
+                    </div>
+                </header>
+                <div class="settings-sheet-body">
+                    <div class="settings-backup-summary">
+                        @if (_backups.Any())
+                        {
+                            var latestBackup = _backups[0];
+                            <div><span>上次备份</span><strong>@latestBackup.Created</strong></div>
+                            <div><span>备份数量</span><strong>@_backups.Count 个 · @FormatFileSize(latestBackup.Size)</strong></div>
+                        }
+                        else
+                        {
+                            <div><span>本机备份</span><strong>暂无备份</strong></div>
+                        }
+                        <div class="band-actions">
+                            <button type="button" class="btn btn-primary btn-sm" @onclick="CreateBackup" disabled="@_backupBusy">立即备份</button>
+                        </div>
+                    </div>
+
+                    <div class="settings-group">
+                        <div class="settings-row">
+                            <div class="settings-row-main">
+                                <div class="settings-row-title">自动备份</div>
+                                <div class="settings-row-sub">每日定时备份配置与记录</div>
+                            </div>
+                            <div class="inline-ctrl">
+                                @if (_autoBackup)
+                                {
+                                    <span>保留</span>
+                                    <input @key="_retentionKey" class="input inline-num" aria-label="保留天数" type="number" min="1" max="365"
+                                           value="@_backupRetentionDays" disabled="@_backupBusy" @onchange="OnRetentionChanged" />
+                                    <span>天</span>
+                                }
+                                <label class="switch">
+                                    <input type="checkbox" aria-label="自动备份" @bind="_autoBackup" @bind:after="SaveAutoBackup" disabled="@_backupBusy" />
+                                    <span class="switch-track"><span class="switch-thumb"></span></span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="preferences-heading">
+                        <h3>历史备份</h3>
+                        <button type="button" class="preferences-link" title="@AppPaths.BackupDirectory" @onclick="OpenBackupDirectory" disabled="@_backupBusy">打开目录</button>
+                    </div>
+                    @if (_backups.Count == 0)
+                    {
+                        <div class="empty-state">暂无备份</div>
+                    }
+                    else
+                    {
+                        <div class="settings-group">
+                            <div class="preferences-backup heading"><span>创建时间</span><span>类型</span><span>大小</span><span></span></div>
+                            @foreach (var b in _backups)
+                            {
+                                <div class="preferences-backup" @key="b.Name">
+                                    <time title="@b.Name">@b.Created</time>
+                                    <span>@BackupType(b)</span><span>@FormatFileSize(b.Size)</span>
+                                    @if (_confirmBackup == b.Name)
+                                    {
+                                        <button type="button" class="preferences-link" disabled="@_backupBusy" @onclick="() => _confirmBackup = null">取消</button>
+                                        <div class="preferences-confirm">
+                                            <span>恢复前将自动备份当前数据并重启。</span>
+                                            <button type="button" class="btn btn-danger btn-sm" disabled="@_backupBusy" @onclick="() => RestoreBackup(b)">确认恢复</button>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="preferences-link" disabled="@_backupBusy" aria-label="@($"恢复备份 {b.Created}")" @onclick="() => _confirmBackup = b.Name">恢复</button>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+
+            @if (_sheet == "incidents")
+            {
+                <header class="settings-sheet-head">
+                    <div class="sheet-head-row">
+                        <h2 id="settings-sheet-title">故障诊断</h2>
+                        @if (_incidentsBusy)
+                        {
+                            <span class="head-toast is-info" role="status">读取中…</span>
+                        }
+                        else if (_incidentMessage.Length > 0)
+                        {
+                            <span class="head-toast @(_incidentError ? "is-err" : "is-ok")" role="@(_incidentError ? "alert" : "status")">@_incidentMessage</span>
+                        }
+                    </div>
+                </header>
+                <div class="settings-sheet-body">
+                    <div class="incident-toolbar">
+                        <div class="task-seg" role="group" aria-label="时间范围">
+                            @foreach (var days in new[] { 1, 3, 7 })
+                            {
+                                <button type="button" class="task-seg-btn" aria-pressed="@Pressed(_incidentDays == days)" disabled="@_incidentsBusy" @onclick="async () => { _incidentDays = days; await LoadIncidents(); }">@(days == 1 ? "24 小时" : $"近 {days} 天")</button>
+                            }
+                        </div>
+                        <div class="band-actions">
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="LoadIncidents" disabled="@_incidentsBusy">刷新</button>
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="ExportIncidents" disabled="@(_incidentsBusy || _incidents is null)"><Icon Name="download" Size="14" />导出</button>
+                        </div>
+                    </div>
+                    @if (_incidents is { } timeline)
+                    {
+                        var attention = timeline.Entries.Count(e => IncidentSeverity(e.Detail).Kind != "is-ok");
+                        var recovery = timeline.Entries.FirstOrDefault(e => e.Detail is Services.IncidentTimeline.ConsoleRecovered or Services.IncidentTimeline.TunnelRecovered);
+                        <div class="settings-backup-summary">
+                            <div><span>事件总数</span><strong>@timeline.Entries.Count 条</strong></div>
+                            <div><span>需要关注</span><strong>@attention 条</strong></div>
+                            <div title="@recovery?.Detail"><span>最近恢复</span><strong>@(recovery?.Time.ToString(_incidentDays == 1 ? "HH:mm:ss" : "MM-dd HH:mm:ss") ?? "暂无")</strong></div>
+                        </div>
+                        @foreach (var warning in timeline.Warnings)
+                        {
+                            <div class="inline-feedback is-warn" role="status">@warning</div>
+                        }
+                        @if (timeline.Entries.Count == 0)
+                        {
+                            <div class="empty-state">所选时间内无相关事件</div>
+                        }
+                        else
+                        {
+                            <div class="incident-stream">
+                                @foreach (var incident in timeline.Entries)
+                                {
+                                    var (kind, severity) = IncidentSeverity(incident.Detail);
+                                    <div class="preferences-event">
+                                        <time title="@incident.Time.ToString("yyyy-MM-dd HH:mm:ss")">@incident.Time.ToString("MM-dd HH:mm:ss")</time>
+                                        <span class="incident-dot @kind" role="img" aria-label="@severity"></span>
+                                        <span>@incident.Detail</span><span>@incident.Source</span>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    }
+                </div>
+            }
+        </section>
     </div>
 </div>
+
+@if (_bulkEditing)
+{
+    <div class="desk-modal-mask" @onclick="() => _bulkEditing = false" @onkeydown="OnBulkModalKey">
+        <section class="desk-modal wide" role="dialog" aria-modal="true" aria-labelledby="bulk-modal-title" tabindex="-1" @onclick:stopPropagation>
+            <div class="desk-modal-head">
+                <h2 id="bulk-modal-title">批量编辑白名单</h2>
+                <button type="button" class="desk-icon" aria-label="关闭" @onclick="() => _bulkEditing = false">×</button>
+            </div>
+            <p>每行一个进程名，支持逗号或分号分隔，自动去除 .exe 后缀。</p>
+            <textarea class="input bulk-area" aria-label="批量编辑白名单" rows="10" @bind="_bulkText" @bind:event="oninput"></textarea>
+            <div class="desk-modal-foot">
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _bulkEditing = false">取消</button>
+                <button type="button" class="btn btn-primary btn-sm" @onclick="ApplyBulk">保存</button>
+            </div>
+        </section>
+    </div>
+}
 
 @code {
     private string _adminOldPwd = "";
     private string _adminNewPwd = "";
-    private string _webPwd = "";
+    private string _adminConfirmPwd = "";
     private string _adminMsg = "";
-    private string _webMsg = "";
+    private string _adminSaved = "";
+    private string _displayToast = "";
+    private string _settingsPageError = "";
+    private string _backupError = "";
+    private string? _confirmBackup;
+    private bool _incidentError;
+    private string _monitorError = "";
+    private string _webError = "";
+    private string _webhookError = "";
+    private bool _webhookTesting;
+    private bool _publicVisibilityError;
     private string _backupMsg = "";
-    private string _regKey = "";
-    private string _regMsg = "";
+    private string _incidentMessage = "";
+    private Services.IncidentTimeline? _incidents;
+    private bool _incidentsBusy;
+    private int _incidentDays = 1;
+    private string _monitorMsg = "";
+    private string _webMsg = "";
     private string _cloudflareHostname = "";
     private string _cloudflareMsg = "";
+    private string _publicVisibilityMessage = "";
+    private string _coordinationAddress = "";
+    private bool _bootServiceRegistered;
+    private string _webhookAddress = "";
+    private string _webhookMessage = "";
+    private bool _checkingRelease;
+    private string _releaseMessage = "";
     private string _factoryResetPassword = "";
     private string _factoryResetMsg = "";
+    private string _uuLocalDeviceName = "";
     private bool _cloudflareBusy;
+    private bool _stoppingTunnel;
+    private bool _configurationSubmitted;
+    private bool _hasOriginCert;
+    private bool _copiedUrl;
+    private bool _copiedDiag;
+    private bool _publishActionFailed;
+    private bool _reconfigureTunnel;
+    private string _clipboardMessage = "";
+    private string _cloudflareProtocol = "auto";
+    private bool _quickTunnel;
+    private bool _isolateTunnel;
+    private string _authorizationUrl = "";
+    private ConsoleRefreshTimer? _tunnelTimer;
+    private bool _miniWindow;
+    private bool _remoteMonitorEnabled;
+    private bool _remoteToggleBusy;
+    private bool _computeMonitorEnabled;
+    private bool _shutdownGuardEnabled;
+    private bool _autoBackup;
+    private int _backupRetentionDays = 30;
+    private bool _webEnabled;
+    private int _webPort = 8080;
+    private bool _webBusy;
     private bool _backupBusy;
     private bool _factoryResetBusy;
     private bool _factoryResetConfirming;
+    private bool _resetOpen;
     private List<BackupEntry> _backups = new();
-    private bool CanChangeAdminPassword => !string.IsNullOrWhiteSpace(_adminOldPwd) && !string.IsNullOrWhiteSpace(_adminNewPwd);
+    private string _sheet = "monitor";
+    private int _monitorTab;
+    private string _search = "";
+    private string _publishTab = "服务与连接";
+    private string _newProcess = "";
+    private bool _bulkEditing;
+    private string _bulkText = "";
+    private int _webhookSwitchKey, _webInputKey, _retentionKey;
+
+    private sealed record Preference(int Group, string Id, string Icon, string Title, string Keywords);
+
+    private static readonly Preference[] Sections =
+    {
+        new(1, "display", "panel", "常规与外观", "外观 浅色 深色 主题 密度 迷你悬浮窗 关于 版本 更新 发布记录"),
+        new(1, "monitor", "monitor", "监测与保护", "监控开关 远程 计算 关机 重启 监测 参数 白名单 进程 本机 UU 设备名 状态通知 Webhook 接收地址 消息"),
+        new(1, "publish", "globe", "访问与公网", "本地 Web 服务 端口 地址 设备管理 公网发布 Cloudflare 隧道 固定域名 临时地址 访客 可见 协调 协议 授权 高级 排障"),
+        new(1, "security", "lock", "安全与权限", "管理员密码 登录 解锁 安全 恢复出厂设置 清空 重置"),
+        new(2, "backup", "database", "备份与还原", "备份管理 自动备份 还原 保留天数 恢复"),
+        new(2, "incidents", "history", "故障诊断", "故障时间线 日志 导出 事件 排障")
+    };
+
+    private IEnumerable<Preference> Matches => Sections.Where(x =>
+        $"{x.Title} {x.Keywords}".Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    private bool NavigationBusy => _cloudflareBusy || _stoppingTunnel || _webBusy || _backupBusy ||
+        _webhookTesting || _factoryResetBusy || _incidentsBusy || _remoteToggleBusy;
+
+    private static string Pressed(bool active) => active ? "true" : "false";
+
+    private void ClearSearch() => _search = "";
+
+    private async Task FilterSettings()
+    {
+        var q = _search.Trim();
+        if (q.Length > 0)
+        {
+            if (q.Contains("通知", StringComparison.OrdinalIgnoreCase) || q.Contains("webhook", StringComparison.OrdinalIgnoreCase) || q.Contains("接收", StringComparison.OrdinalIgnoreCase))
+                _monitorTab = 1;
+            else if (q.Contains("白名单", StringComparison.OrdinalIgnoreCase) || q.Contains("进程", StringComparison.OrdinalIgnoreCase) || q.Contains("uu", StringComparison.OrdinalIgnoreCase) || q.Contains("开关", StringComparison.OrdinalIgnoreCase) || q.Contains("关机", StringComparison.OrdinalIgnoreCase))
+                _monitorTab = 0;
+
+            if (q.Contains("访客", StringComparison.OrdinalIgnoreCase) || q.Contains("可见", StringComparison.OrdinalIgnoreCase) || q.Contains("协调", StringComparison.OrdinalIgnoreCase))
+                _publishTab = "访客可见内容";
+            else if (q.Contains("协议", StringComparison.OrdinalIgnoreCase) || q.Contains("授权", StringComparison.OrdinalIgnoreCase) || q.Contains("排障", StringComparison.OrdinalIgnoreCase) || q.Contains("高级", StringComparison.OrdinalIgnoreCase))
+                _publishTab = "高级与排障";
+            else if (q.Contains("web", StringComparison.OrdinalIgnoreCase) || q.Contains("端口", StringComparison.OrdinalIgnoreCase) || q.Contains("本地", StringComparison.OrdinalIgnoreCase) || q.Contains("域名", StringComparison.OrdinalIgnoreCase) || q.Contains("隧道", StringComparison.OrdinalIgnoreCase))
+                _publishTab = "服务与连接";
+
+            if (q.Contains("出厂", StringComparison.OrdinalIgnoreCase) || q.Contains("重置", StringComparison.OrdinalIgnoreCase) || q.Contains("清空", StringComparison.OrdinalIgnoreCase))
+                _resetOpen = true;
+        }
+        var first = Matches.FirstOrDefault();
+        if (first != null && !Matches.Any(x => x.Id == _sheet)) await SelectPane(first.Id);
+    }
+
+    private Task SelectPane(string id)
+    {
+        if (NavigationBusy || id == _sheet) return Task.CompletedTask;
+        if (id == "incidents") return OpenIncidents();
+        LoadPane(id);
+        return Task.CompletedTask;
+    }
+
+    private bool CanChangeAdminPassword => !string.IsNullOrWhiteSpace(_adminOldPwd)
+        && PasswordManager.ValidateNewAdminPassword(_adminNewPwd) == null
+        && _adminNewPwd == _adminConfirmPwd;
+
+    private string? AdminPasswordHint => _adminNewPwd.Length == 0 && _adminConfirmPwd.Length == 0
+        ? null
+        : PasswordManager.ValidateNewAdminPassword(_adminNewPwd)
+          ?? (_adminConfirmPwd.Length == 0 ? "请再次输入新密码。"
+              : _adminNewPwd != _adminConfirmPwd ? "两次输入的新密码不一致。"
+              : string.IsNullOrWhiteSpace(_adminOldPwd) ? "请输入当前密码。" : null);
+
     private bool CanFactoryReset => !_factoryResetBusy && !string.IsNullOrWhiteSpace(_factoryResetPassword);
     private bool CanConfigureCloudflare
         => Uri.CheckHostName(_cloudflareHostname.Trim()) == UriHostNameType.Dns
@@ -285,47 +949,526 @@
 
     protected override void OnInitialized()
     {
-        _cloudflareHostname = AppSettings.CloudflareHostname;
-        LoadBackups();
+        _tunnelTimer = new ConsoleRefreshTimer(1, () =>
+        {
+            if (_sheet == "publish" || (_sheet == "display" && _miniWindow)) _ = InvokeAsync(StateHasChanged);
+        });
+        _miniWindow = AppControlService.MiniWindowEnabled;
+        _remoteMonitorEnabled = AppSettings.RemoteMonitorEnabled;
+        _computeMonitorEnabled = AppSettings.ComputeMonitorEnabled;
+        _shutdownGuardEnabled = AppSettings.ShutdownGuardEnabled;
+        _autoBackup = AppSettings.AutoBackup;
+        LoadPane(_sheet);
+    }
+
+    private void LoadPane(string name)
+    {
+        _adminOldPwd = _adminNewPwd = _adminConfirmPwd = "";
+        _factoryResetPassword = "";
+        _backupError = _monitorError = _webError = _webhookError = "";
+        _confirmBackup = null;
+        _adminMsg = _adminSaved = _displayToast = "";
+        _newProcess = _bulkText = "";
+        _bulkEditing = false;
+        _backupMsg = _monitorMsg = _webMsg = _factoryResetMsg = "";
+        _factoryResetConfirming = false;
+        _webhookAddress = _webhookMessage = "";
+        if (name == "monitor")
+        {
+            _uuLocalDeviceName = AppSettings.UuLocalDeviceName;
+        }
+        else if (name == "backup")
+        {
+            _backupRetentionDays = Math.Clamp(AppSettings.BackupRetentionDays, 1, 365);
+            LoadBackups();
+        }
+        else if (name == "publish")
+        {
+            _webEnabled = AppSettings.WebServerEnabled;
+            _webPort = AppSettings.WebServerPort;
+            _cloudflareHostname = AppSettings.CloudflareHostname;
+            _quickTunnel = AppSettings.CloudflareUseQuickTunnel;
+            _cloudflareProtocol = AppSettings.CloudflareProtocol;
+            _isolateTunnel = false;
+            _cloudflareMsg = "";
+            _configurationSubmitted = false;
+            _authorizationUrl = "";
+            _publicVisibilityMessage = "";
+            _copiedUrl = false;
+            _copiedDiag = false;
+            _hasOriginCert = Services.TunnelService.HasCloudflareOriginCert();
+            _publishActionFailed = false;
+            _reconfigureTunnel = false;
+            _clipboardMessage = "";
+            _coordinationAddress = AppSettings.PublicCoordinationUrl;
+            _bootServiceRegistered = BootPublication.IsRegistered();
+        }
+        _readAppearance = name == "display";
+        _sheet = name;
+    }
+
+    public void Dispose() => _tunnelTimer?.Dispose();
+
+    private bool EnsureAdminUnlocked()
+    {
+        if (UnlockSession.IsUnlocked(AppSettings)) return true;
+        UnlockSession.Lock();
+        return false;
+    }
+
+    private async Task OpenIncidents()
+    {
+        if (!EnsureAdminUnlocked()) return;
+        LoadPane("incidents");
+        await LoadIncidents();
+    }
+
+    private async Task LoadIncidents()
+    {
+        if (!EnsureAdminUnlocked() || _incidentsBusy) return;
+        _incidentsBusy = true;
+        _incidents = null;
+        _incidentMessage = "";
+        var from = DateTime.Now.AddDays(-_incidentDays);
+        try
+        {
+            var timeline = await Task.Run(() => Services.IncidentTimeline.Read(AppPaths.LogDirectory, from,
+                Services.BootPublication.IsDefaultInstallation ? Services.BootPublication.InstallDirectory : null));
+            if (_sheet == "incidents" && EnsureAdminUnlocked()) _incidents = timeline;
+        }
+        finally
+        {
+            _incidentsBusy = false;
+        }
+    }
+
+    private static (string Kind, string Label) IncidentSeverity(string detail)
+    {
+        if (detail.Contains("崩溃") || detail.Contains("异常") || detail.Contains("失败") || detail.Contains("未正常关机"))
+            return ("is-err", "异常");
+        if (detail.Contains("过期") || detail.Contains("重试") || detail.Contains("关机") || detail.Contains("重启请求"))
+            return ("is-warn", "警告");
+        return ("is-ok", "正常");
+    }
+
+    private async Task ExportIncidents()
+    {
+        if (!EnsureAdminUnlocked() || _incidents is not { } timeline) return;
+        var path = await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+        {
+            var dialog = new Microsoft.Win32.SaveFileDialog
+            {
+                FileName = $"Sentinel-故障时间线-{DateTime.Now:yyyyMMdd-HHmmss}.txt",
+                Filter = "文本文件 (*.txt)|*.txt"
+            };
+            return dialog.ShowDialog(System.Windows.Application.Current.MainWindow) == true ? dialog.FileName : null;
+        });
+        if (path == null || _sheet != "incidents" || !EnsureAdminUnlocked()) return;
+        try
+        {
+            await System.IO.File.WriteAllTextAsync(path, timeline.ExportText());
+            _incidentError = false;
+            _incidentMessage = "已导出时间线";
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            Serilog.Log.Warning(ex, "Could not export the Sentinel incident timeline");
+            _incidentError = true;
+            _incidentMessage = "导出失败，请检查写入权限";
+        }
     }
 
     private void ChangeAdminPassword()
     {
-        if (_adminNewPwd.Trim().Length < 8)
+        if (!EnsureAdminUnlocked()) return;
+        if (_adminNewPwd != _adminConfirmPwd)
         {
-            _adminMsg = "至少 8 个字符。";
+            _adminMsg = "两次输入的新密码不一致";
+            return;
+        }
+        if (PasswordManager.ValidateNewAdminPassword(_adminNewPwd) is { } error)
+        {
+            _adminMsg = error;
             return;
         }
 
-        _adminMsg = PasswordManager.ChangeAdminPassword(AppSettings, _adminOldPwd, _adminNewPwd)
-            ? "已保存。"
-            : "当前密码不正确。";
-        _adminOldPwd = "";
-        _adminNewPwd = "";
+        var previousHash = AppSettings.AdminPasswordHash;
+        bool ok;
+        try
+        {
+            ok = PasswordManager.ChangeAdminPassword(AppSettings, _adminOldPwd, _adminNewPwd);
+            _adminMsg = ok ? "" : "当前密码不正确";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppSettings.AdminPasswordHash = previousHash;
+            Serilog.Log.Warning(ex, "Could not save the administrator password");
+            _adminMsg = "密码保存失败，请检查写入权限";
+            return;
+        }
+        finally
+        {
+            _adminOldPwd = _adminNewPwd = _adminConfirmPwd = "";
+        }
+        if (ok)
+        {
+            UnlockSession.Unlock(AppSettings);
+            _adminSaved = "密码已更新";
+        }
     }
 
-    private void ChangeWebPassword()
+    private bool _readAppearance;
+    private string _theme = "light";
+    private string _density = "comfortable";
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_webPwd.Trim().Length < 6)
+        if (!_readAppearance) return;
+        _readAppearance = false;
+        try
         {
-            _webMsg = "至少 6 个字符。";
+            _theme = await JS.InvokeAsync<string>("eval", "document.documentElement.getAttribute('data-theme') || 'light'");
+            _density = await JS.InvokeAsync<string>("eval", "document.documentElement.getAttribute('data-density') || 'comfortable'");
+            StateHasChanged();
+        }
+        catch (JSException ex)
+        {
+            Serilog.Log.Warning(ex, "Could not read desktop appearance");
+            _settingsPageError = "无法读取当前外观设置。";
+            StateHasChanged();
+        }
+    }
+
+    private async Task SetTheme(string theme)
+    {
+        await JS.InvokeVoidAsync("monitorSetTheme", theme);
+        _theme = theme;
+    }
+
+    private async Task SetDensity(string density)
+    {
+        await JS.InvokeVoidAsync("monitorSetDensity", density);
+        _density = density;
+    }
+
+    private void SaveMiniWindow()
+    {
+        if (!EnsureAdminUnlocked()) return;
+        AppControlService.SetMiniWindowEnabled(_miniWindow);
+        _displayToast = _miniWindow ? "悬浮窗已开启" : "悬浮窗已关闭";
+    }
+
+    private async Task ToggleRemoteMonitor(ChangeEventArgs e)
+    {
+        if (_remoteToggleBusy || !EnsureAdminUnlocked()) return;
+        var next = e.Value is true;
+        _remoteToggleBusy = true;
+        try
+        {
+            await RemoteMonitorService.SetEnabledAsync(next);
+            _remoteMonitorEnabled = next;
+            _monitorError = "";
+            _monitorMsg = next ? "远程控制监测已开启" : "远程控制监测已关闭";
+        }
+        finally
+        {
+            _remoteToggleBusy = false;
+        }
+    }
+
+    private void SaveComputeMonitor()
+    {
+        if (!EnsureAdminUnlocked()) return;
+        var previous = AppSettings.ComputeMonitorEnabled;
+        AppSettings.ComputeMonitorEnabled = _computeMonitorEnabled;
+        if (!TrySavePageSetting("计算任务监测"))
+        {
+            AppSettings.ComputeMonitorEnabled = _computeMonitorEnabled = previous;
+            return;
+        }
+        _monitorError = "";
+        _monitorMsg = _computeMonitorEnabled ? "计算任务监测已开启" : "计算任务监测已关闭";
+        try { ComputeMonitorService.Sample(); }
+        catch (Exception ex) { Serilog.Log.Warning(ex, "Could not sample compute monitoring after saving settings"); }
+    }
+
+    private void SaveShutdownGuard()
+    {
+        if (!EnsureAdminUnlocked()) return;
+        var previous = AppSettings.ShutdownGuardEnabled;
+        AppSettings.ShutdownGuardEnabled = _shutdownGuardEnabled;
+        if (TrySavePageSetting("关机与重启保护"))
+        {
+            Monitor.App.App.ShutdownGuardEnabled = _shutdownGuardEnabled;
+            _monitorError = "";
+            _monitorMsg = _shutdownGuardEnabled ? "关机保护已开启" : "关机保护已关闭";
+        }
+        else
+            AppSettings.ShutdownGuardEnabled = _shutdownGuardEnabled = previous;
+    }
+
+    private void SaveAutoBackup()
+    {
+        if (!EnsureAdminUnlocked()) return;
+        var previous = AppSettings.AutoBackup;
+        AppSettings.AutoBackup = _autoBackup;
+        if (TrySavePageSetting("自动备份"))
+        {
+            _backupError = "";
+            _backupMsg = _autoBackup ? "自动备份已开启" : "自动备份已关闭";
+        }
+        else
+            AppSettings.AutoBackup = _autoBackup = previous;
+    }
+
+    private bool TrySavePageSetting(string label)
+    {
+        _settingsPageError = "";
+        try { AppSettings.Save(); return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Serilog.Log.Warning(ex, "Could not save the {Setting} setting", label);
+            _settingsPageError = $"无法保存「{label}」，请检查设置目录的写入权限。";
+            return false;
+        }
+    }
+
+    private static List<string> ProcessNames(string text) => text
+        .Split(['\r', '\n', ',', ';', '，'], StringSplitOptions.RemoveEmptyEntries)
+        .Select(s => s.Trim())
+        .Select(s => s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? s[..^4] : s)
+        .Where(s => !string.IsNullOrWhiteSpace(s))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
+    private void SaveUuLocalDeviceName()
+    {
+        if (!EnsureAdminUnlocked()) return;
+        var trimmed = _uuLocalDeviceName.Trim();
+        if (trimmed == AppSettings.UuLocalDeviceName) return;
+        var previous = AppSettings.UuLocalDeviceName;
+        _monitorError = _monitorMsg = "";
+        try
+        {
+            RemoteMonitorService.SetUuLocalDeviceName(trimmed);
+            _uuLocalDeviceName = AppSettings.UuLocalDeviceName;
+            _monitorMsg = "本机设备名已更新";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppSettings.UuLocalDeviceName = _uuLocalDeviceName = previous;
+            Serilog.Log.Warning(ex, "Could not save local UU device name");
+            _monitorError = "保存失败，请检查配置目录权限";
+        }
+    }
+
+    private void OnUuNameKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") SaveUuLocalDeviceName();
+    }
+
+    private bool TryPersistProcessWhitelist(List<string> next, string successMessage)
+    {
+        if (!EnsureAdminUnlocked()) return false;
+        _monitorError = _monitorMsg = "";
+        if (next.Count == 0)
+        {
+            _monitorError = "白名单至少保留一个进程";
+            return false;
+        }
+        var previous = AppSettings.ComputeJobProcesses;
+        AppSettings.ComputeJobProcesses = next;
+        try
+        {
+            AppSettings.Save();
+            _monitorMsg = successMessage;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppSettings.ComputeJobProcesses = previous;
+            Serilog.Log.Warning(ex, "Could not save process whitelist");
+            _monitorError = "保存失败，请检查配置目录权限";
+            return false;
+        }
+        try { ComputeMonitorService.Sample(); }
+        catch (Exception ex) { Serilog.Log.Warning(ex, "Could not sample compute monitoring after saving whitelist"); }
+        return true;
+    }
+
+    private void AddProcesses()
+    {
+        if (string.IsNullOrWhiteSpace(_newProcess)) return;
+        var current = AppSettings.ComputeJobProcesses;
+        var next = ProcessNames(string.Join(Environment.NewLine, current) + Environment.NewLine + _newProcess);
+        _newProcess = "";
+        if (next.Count == current.Count)
+        {
+            _monitorError = "";
+            _monitorMsg = "进程已在白名单中";
+            return;
+        }
+        TryPersistProcessWhitelist(next, $"已添加 {next.Count - current.Count} 个进程");
+    }
+
+    private void RemoveProcess(string name)
+    {
+        var next = AppSettings.ComputeJobProcesses.Where(existing => !string.Equals(existing, name, StringComparison.OrdinalIgnoreCase)).ToList();
+        TryPersistProcessWhitelist(next, $"已移除 {name}");
+    }
+
+    private void RestoreDefaultProcessWhitelist()
+    {
+        var defaults = new AppSettings().ComputeJobProcesses.ToList();
+        TryPersistProcessWhitelist(defaults, "已恢复默认白名单");
+    }
+
+    private void BeginBulk()
+    {
+        if (!string.IsNullOrWhiteSpace(_newProcess)) AddProcesses();
+        _bulkText = string.Join(Environment.NewLine, AppSettings.ComputeJobProcesses);
+        _bulkEditing = true;
+    }
+
+    private void ApplyBulk()
+    {
+        var parsed = ProcessNames(_bulkText);
+        if (TryPersistProcessWhitelist(parsed, $"已更新 {parsed.Count} 个进程"))
+            _bulkEditing = false;
+    }
+
+    private void OnBulkModalKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") _bulkEditing = false;
+    }
+
+    private async Task ToggleWebEnabledAsync(ChangeEventArgs e)
+    {
+        var next = e.Value is true;
+        await ApplyWebServerAsync(next, _webPort);
+    }
+
+    private async Task OnWebPortChangedAsync(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out var port) || port is < 1024 or > 65535)
+        {
+            _webError = "端口范围 1024–65535";
+            _webInputKey++;
+            return;
+        }
+        if (port == AppSettings.WebServerPort && _webEnabled == AppSettings.WebServerEnabled) return;
+        await ApplyWebServerAsync(_webEnabled, port);
+    }
+
+    private async Task ApplyWebServerAsync(bool enabled, int port)
+    {
+        if (_webBusy || !EnsureAdminUnlocked()) return;
+        _webMsg = _webError = "";
+        if (port is < 1024 or > 65535)
+        {
+            _webError = "端口范围 1024–65535";
             return;
         }
 
-        PasswordManager.SetWebPassword(AppSettings, _webPwd);
-        _webMsg = "已保存。";
-        _webPwd = "";
+        _webBusy = true;
+        _webMsg = "正在应用本地 Web 设置…";
+        try
+        {
+            var error = await AppControlService.UpdateWebServerAsync(enabled, port);
+            _webEnabled = AppSettings.WebServerEnabled;
+            _webPort = AppSettings.WebServerPort;
+            _webError = error ?? "";
+            _webMsg = error != null ? "" : _webEnabled ? $"本地 Web 已就绪 ({_webPort})" : "本地 Web 已停止";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Serilog.Log.Warning(ex, "Could not save the local web server settings");
+            _webEnabled = AppSettings.WebServerEnabled;
+            _webPort = AppSettings.WebServerPort;
+            _webMsg = "";
+            _webError = "保存失败，请检查写入权限";
+        }
+        finally
+        {
+            _webBusy = false;
+            _webInputKey++;
+        }
+    }
+
+    private async Task CopyWebUrlAsync(string url)
+    {
+        _webMsg = _webError = "";
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", url);
+            _webMsg = "已复制本地地址";
+        }
+        catch (JSException)
+        {
+            _webError = "无法写入剪贴板";
+        }
+    }
+
+    private void OnRetentionChanged(ChangeEventArgs e)
+    {
+        if (!EnsureAdminUnlocked()) return;
+        _backupMsg = _backupError = "";
+        if (!int.TryParse(e.Value?.ToString(), out var days) || days is < 1 or > 365)
+        {
+            _backupError = "保留天数范围 1–365";
+            _retentionKey++;
+            return;
+        }
+        _backupRetentionDays = days;
+        var previous = AppSettings.BackupRetentionDays;
+        AppSettings.BackupRetentionDays = days;
+        try
+        {
+            AppSettings.Save();
+            _backupMsg = $"已设为保留 {days} 天";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppSettings.BackupRetentionDays = _backupRetentionDays = previous;
+            _retentionKey++;
+            Serilog.Log.Warning(ex, "Could not save backup retention");
+            _backupError = "保存失败，请检查写入权限";
+        }
+    }
+
+    private void OpenBackupDirectory()
+    {
+        if (_backupBusy || !EnsureAdminUnlocked()) return;
+        _backupMsg = _backupError = "";
+        try
+        {
+            var path = AppPaths.BackupDirectory;
+            Directory.CreateDirectory(path);
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            Serilog.Log.Warning(ex, "Could not open the Sentinel backup directory");
+            _backupError = "无法打开备份目录";
+        }
     }
 
     private async Task CreateBackup()
     {
+        if (_backupBusy || !EnsureAdminUnlocked()) return;
         _backupBusy = true;
-        _backupMsg = "";
+        _confirmBackup = null;
+        _backupError = "";
+        _backupMsg = "正在创建备份…";
         try
         {
             var path = await Task.Run(() => BackupService.CreateBackup(manual: true));
-            _backupMsg = "备份完成: " + Path.GetFileName(path);
+            _backupMsg = "已创建备份：" + Path.GetFileName(path);
             LoadBackups();
+        }
+        catch (Exception ex)
+        {
+            _backupMsg = "";
+            _backupError = "备份失败：" + ex.Message;
         }
         finally
         {
@@ -333,25 +1476,40 @@
         }
     }
 
-    private void SetRegistrationKey()
+    private async Task RestoreBackup(BackupEntry backup)
     {
-        var key = _regKey.Trim();
-        if (key.Length < 8)
+        if (_backupBusy || _confirmBackup != backup.Name || !EnsureAdminUnlocked()) return;
+        _backupBusy = true;
+        _backupError = "";
+        _confirmBackup = null;
+        _backupMsg = "正在校验备份…";
+        try
         {
-            _regMsg = "至少 8 个字符。";
-            return;
+            await AppControlService.RestoreBackupAsync(backup.Name);
         }
+        catch (Exception ex)
+        {
+            _backupMsg = "";
+            _backupError = "恢复失败：" + ex.Message;
+        }
+        finally
+        {
+            _backupBusy = false;
+        }
+    }
 
-        PasswordManager.SetOperatorRegistrationKey(AppSettings, key);
-        _regMsg = "已保存。";
-        _regKey = "";
+    private void ResetFactoryConfirmation()
+    {
+        _factoryResetConfirming = false;
+        _factoryResetMsg = "";
     }
 
     private async Task FactoryReset()
     {
+        if (!EnsureAdminUnlocked() || _factoryResetBusy) return;
         if (!PasswordManager.CheckAdminPassword(AppSettings, _factoryResetPassword))
         {
-            _factoryResetMsg = "管理员密码不正确。";
+            _factoryResetMsg = "管理员密码不正确";
             _factoryResetConfirming = false;
             return;
         }
@@ -359,12 +1517,13 @@
         if (!_factoryResetConfirming)
         {
             _factoryResetConfirming = true;
-            _factoryResetMsg = "再点一次，立即清空本机数据。";
+            _factoryResetMsg = "再点一次，立即清空本机数据";
             return;
         }
 
         _factoryResetBusy = true;
-        _factoryResetMsg = "正在清空并重新打开程序。";
+        _factoryResetPassword = "";
+        _factoryResetMsg = "正在清空并重启…";
 
         try
         {
@@ -374,100 +1533,292 @@
         {
             _factoryResetBusy = false;
             _factoryResetConfirming = false;
-            _factoryResetMsg = "恢复失败，请关闭程序后重试。";
+            _factoryResetMsg = "恢复失败，请关闭程序后重试";
         }
     }
 
-    private IReadOnlyList<ReadinessItem> GetReadinessItems()
+    private async Task RunDiagnosticAction(TunnelDiagnosticAction action)
     {
-        var tunnel = TunnelService.GetStatus();
-        var publicTone = "warning";
-        var publicValue = "未配置";
-
-        if (!string.IsNullOrWhiteSpace(AppSettings.CloudflareHostname))
+        switch (action)
         {
-            publicTone = tunnel.PublicReady ? "ok" : "danger";
-            publicValue = tunnel.PublicReady ? "已连接" : "未连接";
+            case TunnelDiagnosticAction.SwitchHttp2AndReconnect:
+                await SwitchProtocolAndReconnectAsync("http2");
+                break;
+            case TunnelDiagnosticAction.ProbeNow:
+                await CheckPublicHealthNow();
+                break;
+            case TunnelDiagnosticAction.Reconnect:
+                await ReconnectTunnel();
+                break;
+            case TunnelDiagnosticAction.Authorize:
+                await StartCloudflareLogin();
+                break;
+            case TunnelDiagnosticAction.Reconfigure:
+                _reconfigureTunnel = true;
+                _publishTab = "服务与连接";
+                _quickTunnel = false;
+                break;
         }
+    }
 
-        return new List<ReadinessItem>
+    private Task ReconnectTunnel() => SwitchProtocolAndReconnectAsync(_cloudflareProtocol, start: true);
+
+    private async Task SwitchProtocolAndReconnectAsync(string protocol, bool start = false)
+    {
+        var status = TunnelService.GetStatus();
+        if (_cloudflareBusy || _stoppingTunnel || status.Configuring || !EnsureAdminUnlocked()) return;
+        _cloudflareBusy = true;
+        _publishActionFailed = false;
+        _configurationSubmitted = false;
+        _cloudflareMsg = start ? "正在请求重新连接…" : "正在应用传输协议…";
+        var previousProtocol = AppSettings.CloudflareProtocol;
+        try
         {
-            new("admin", "管理员密码", PasswordManager.IsPasswordSet(AppSettings) ? "ok" : "danger", PasswordManager.IsPasswordSet(AppSettings) ? "已设置" : "默认"),
-            new("web", "Web 密码", PasswordManager.IsWebPasswordSet(AppSettings) ? "ok" : "warning", PasswordManager.IsWebPasswordSet(AppSettings) ? "已设置" : "默认"),
-            new("remote", "远程检测", AppSettings.RemoteMonitorEnabled ? "ok" : "danger", AppSettings.RemoteMonitorEnabled ? "启用" : "关闭"),
-            new("register", "登记码", PasswordManager.HasOperatorRegistrationKey(AppSettings) ? "ok" : "warning", PasswordManager.HasOperatorRegistrationKey(AppSettings) ? "已设置" : "未设置"),
-            new("public", "公网发布", publicTone, publicValue)
-        };
+            if (start || status.Running || AppSettings.TunnelEnabled)
+            {
+                var result = await TunnelService.RestartTunnelAsync(protocol);
+                _cloudflareMsg = result.Message;
+                _publishActionFailed = !result.Success;
+                _configurationSubmitted = result.Success;
+            }
+            else
+            {
+                if (AppSettings.CloudflareProtocol != protocol)
+                {
+                    AppSettings.CloudflareProtocol = protocol;
+                    AppSettings.Save();
+                }
+                _cloudflareMsg = "已保存传输协议";
+            }
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            AppSettings.CloudflareProtocol = previousProtocol;
+            Serilog.Log.Warning(ex, "Could not save tunnel protocol");
+            _cloudflareMsg = "保存失败，请检查写入权限";
+            _publishActionFailed = true;
+        }
+        finally
+        {
+            _cloudflareProtocol = AppSettings.CloudflareProtocol;
+            _cloudflareBusy = false;
+        }
     }
 
-    private string GetIssueSummary()
+    private async Task CheckPublicHealthNow()
     {
-        var count = GetReadinessItems().Count(i => i.Tone != "ok");
-        return count == 0 ? "关键配置已完成。" : "先处理未完成项。";
+        if (_cloudflareBusy || _stoppingTunnel || !EnsureAdminUnlocked()) return;
+        _publishActionFailed = false;
+        _configurationSubmitted = false;
+        _cloudflareMsg = await TunnelService.CheckPublicHealthNowAsync() ? "" : "请先启动公网发布再检测";
     }
 
-    private string GetIssueCountText()
+    private async Task CopyPublishTextAsync(string text, bool diagnostic)
     {
-        var count = GetReadinessItems().Count(i => i.Tone != "ok");
-        return count == 0 ? "正常" : $"{count} 项待处理";
+        _clipboardMessage = "";
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+        }
+        catch (JSException)
+        {
+            _clipboardMessage = "无法写入剪贴板";
+            return;
+        }
+        if (diagnostic) _copiedDiag = true;
+        else _copiedUrl = true;
+        StateHasChanged();
+        await Task.Delay(1500);
+        if (diagnostic) _copiedDiag = false;
+        else _copiedUrl = false;
     }
-
-    private string GetIssueTone()
-    {
-        var items = GetReadinessItems();
-        if (items.Any(i => i.Tone == "danger")) return "danger";
-        if (items.Any(i => i.Tone == "warning")) return "warning";
-        return "ok";
-    }
-
-    private string GetTunnelShortStatus()
-    {
-        var ts = TunnelService.GetStatus();
-        if (ts.PublicReady) return "已连接";
-        if (ts.Running) return "启动中";
-        if (!string.IsNullOrEmpty(ts.Error)) return "异常";
-        return "未开启";
-    }
-
-    private string GetTunnelBadgeClass()
-    {
-        var ts = TunnelService.GetStatus();
-        if (ts.PublicReady) return "badge-success";
-        if (ts.Running) return "badge-warning";
-        if (!string.IsNullOrEmpty(ts.Error)) return "badge-danger";
-        return "badge-neutral";
-    }
-
-    private string GetPublicUrlText()
-        => string.IsNullOrWhiteSpace(AppSettings.CloudflareHostname)
-            ? "未配置"
-            : "https://" + AppSettings.CloudflareHostname + "/status";
 
     private async Task StartCloudflareLogin()
     {
+        if (_cloudflareBusy || TunnelService.GetStatus().Configuring || !EnsureAdminUnlocked()) return;
         _cloudflareBusy = true;
-        _cloudflareMsg = "请在浏览器完成授权。";
+        _configurationSubmitted = false;
+        _authorizationUrl = "";
+        _publishActionFailed = false;
+        _cloudflareMsg = "请在浏览器中完成 Cloudflare 授权。";
         try
         {
-            var result = await TunnelService.StartCloudflareLoginAsync();
+            var result = await TunnelService.StartCloudflareLoginAsync(progress: new Progress<string>(url =>
+                _ = InvokeAsync(() => { if (_cloudflareBusy) _authorizationUrl = url; StateHasChanged(); })));
             _cloudflareMsg = result.Message;
+            _publishActionFailed = !result.Success;
+            _hasOriginCert = Services.TunnelService.HasCloudflareOriginCert();
         }
         finally
         {
             _cloudflareBusy = false;
+        }
+    }
+
+    private void ToggleWebhookSwitch(ChangeEventArgs e)
+    {
+        var enable = e.Value is true;
+        if (!enable)
+        {
+            SaveWebhook(false);
+            _webhookSwitchKey++;
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_webhookAddress))
+        {
+            _webhookMessage = "";
+            _webhookError = "请先填写 HTTPS 接收地址并点击保存";
+            _webhookSwitchKey++;
+            return;
+        }
+        SaveWebhook(true);
+        _webhookSwitchKey++;
+    }
+
+    private async Task TestWebhookAsync()
+    {
+        if (_webhookTesting || !EnsureAdminUnlocked()) return;
+        _webhookError = _webhookMessage = "";
+        _webhookTesting = true;
+        try
+        {
+            var value = _webhookAddress.Trim();
+            if (value.Length == 0) value = AppSettings.MonitorWebhookUrl;
+            if (!Services.MonitorWebhook.TryAddress(value, out var address) || address == null)
+            {
+                _webhookError = "请输入有效的 HTTPS 地址";
+                return;
+            }
+
+            var result = await Services.MonitorWebhook.SendTestAsync(address);
+            if (result.Ok) _webhookMessage = result.Message;
+            else _webhookError = result.Message;
+        }
+        catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or FormatException)
+        {
+            _webhookError = "无法读取已保存地址，请重新输入并保存";
+        }
+        finally { _webhookTesting = false; }
+    }
+
+    private void SaveWebhook(bool enable)
+    {
+        if (_webhookTesting || !EnsureAdminUnlocked()) return;
+        _webhookError = _webhookMessage = "";
+        var value = _webhookAddress.Trim();
+        if (enable && !Services.MonitorWebhook.TryAddress(value, out _))
+        {
+            _webhookError = "请输入有效的 HTTPS 地址";
+            return;
+        }
+
+        lock (AppSettings)
+        {
+            var previous = AppSettings.StoredMonitorWebhook;
+            try
+            {
+                AppSettings.MonitorWebhookUrl = enable ? value : "";
+                AppSettings.Save();
+                _webhookMessage = enable ? "状态通知已开启" : "状态通知已关闭";
+                _webhookAddress = "";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+            {
+                AppSettings.StoredMonitorWebhook = previous;
+                _webhookError = "保存失败，请检查本机配置权限";
+                Serilog.Log.Warning("Could not save monitor webhook settings ({ErrorType})", ex.GetType().Name);
+            }
+        }
+    }
+
+    private void SavePublicVisibility(bool enabled, bool before, Action<bool> assign)
+    {
+        if (!EnsureAdminUnlocked()) return;
+        assign(enabled);
+        _publicVisibilityError = false;
+        _publicVisibilityMessage = "";
+        try
+        {
+            AppSettings.Save();
+            _publicVisibilityMessage = "可见内容已更新";
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            assign(before);
+            Serilog.Log.Warning(ex, "Could not save public visibility");
+            _publicVisibilityError = true;
+            _publicVisibilityMessage = "保存失败，请检查配置目录权限";
+        }
+    }
+
+    private void SaveCoordinationAddress()
+    {
+        if (!EnsureAdminUnlocked()) return;
+        _publicVisibilityError = false;
+        var address = AppSettings.NormalizeCoordinationUrl(_coordinationAddress);
+        if (!string.IsNullOrWhiteSpace(_coordinationAddress) && address == null)
+        {
+            _publicVisibilityError = true;
+            _publicVisibilityMessage = "请输入有效的 HTTPS 链接";
+            return;
+        }
+        var before = AppSettings.PublicCoordinationUrl;
+        AppSettings.PublicCoordinationUrl = address ?? "";
+        try
+        {
+            AppSettings.Save();
+            _coordinationAddress = AppSettings.PublicCoordinationUrl;
+            _publicVisibilityMessage = address == null ? "协调入口已移除" : "协调入口已保存";
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            AppSettings.PublicCoordinationUrl = before;
+            Serilog.Log.Warning(ex, "Could not save public coordination address");
+            _publicVisibilityError = true;
+            _publicVisibilityMessage = "保存失败，请检查配置目录权限";
+        }
+    }
+
+    private async Task StopPublicTunnel()
+    {
+        if (_stoppingTunnel || !EnsureAdminUnlocked()) return;
+        _stoppingTunnel = true;
+        _publishActionFailed = false;
+        _configurationSubmitted = false;
+        try
+        {
+            var result = await TunnelService.DisableTunnelAsync();
+            _cloudflareMsg = result.Message;
+            _publishActionFailed = !result.Success;
+        }
+        finally
+        {
+            _stoppingTunnel = false;
         }
     }
 
     private async Task ConfigureCloudflare()
     {
+        if (_cloudflareBusy || TunnelService.GetStatus().Configuring || !EnsureAdminUnlocked()) return;
         _cloudflareBusy = true;
-        _cloudflareMsg = "正在配置。";
+        _configurationSubmitted = false;
+        _publishActionFailed = false;
+        _cloudflareMsg = "正在准备公网发布…";
         try
         {
-            var result = await TunnelService.ConfigureCloudflareNamedTunnelAsync(_cloudflareHostname);
-            _cloudflareMsg = result.Success && !string.IsNullOrEmpty(result.PublicUrl)
-                ? "已连接: " + result.PublicUrl + "/status"
-                : result.Message;
+            var result = _quickTunnel
+                ? await TunnelService.StartQuickTunnelAsync()
+                : await TunnelService.ConfigureCloudflareNamedTunnelAsync(_cloudflareHostname, progress: new Progress<string>(step =>
+                    _ = InvokeAsync(() => { if (_cloudflareBusy && !_stoppingTunnel) _cloudflareMsg = step; StateHasChanged(); })), isolate: _isolateTunnel);
+            if (_stoppingTunnel || result.Message == "公网发布配置已取消。") return;
+            _cloudflareMsg = result.Message;
+            _configurationSubmitted = result.Success;
+            _publishActionFailed = !result.Success;
+            if (result.Success)
+            {
+                _isolateTunnel = false;
+                _reconfigureTunnel = false;
+            }
         }
         finally
         {
@@ -475,7 +1826,29 @@
         }
     }
 
-    private string GetTunnelError() => TunnelService.GetStatus().Error ?? "";
+    private static string GetVersion()
+    {
+        var version = typeof(Monitor.App.App).Assembly.GetName().Version;
+        return version is null ? "—" : version.ToString(version.Revision > 0 ? 4 : version.Build > 0 ? 3 : 2);
+    }
+
+    private async Task CheckReleaseAsync()
+    {
+        if (_checkingRelease || !EnsureAdminUnlocked()) return;
+        var version = typeof(Monitor.App.App).Assembly.GetName().Version;
+        if (version == null) return;
+        _checkingRelease = true;
+        _releaseMessage = "";
+        try
+        {
+            var result = await Services.ReleaseCheck.CheckAsync(version);
+            _releaseMessage = result.Text;
+        }
+        finally { _checkingRelease = false; }
+    }
+
+    private static string BackupType(BackupEntry backup) => backup.Name.StartsWith("manual_backup_upgrade_", StringComparison.Ordinal)
+        ? "升级前" : backup.IsManual ? "手动" : "自动";
 
     private void LoadBackups() => _backups = BackupService.GetBackupList();
 
@@ -485,6 +1858,4 @@
         if (bytes < 1024 * 1024) return (bytes / 1024.0).ToString("F1") + " KB";
         return (bytes / (1024.0 * 1024.0)).ToString("F1") + " MB";
     }
-
-    private sealed record ReadinessItem(string Key, string Title, string Tone, string Value);
 }

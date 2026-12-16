@@ -1,0 +1,104 @@
+@namespace Monitor.App.Components.Shared
+@using Monitor.App.Infrastructure.Security
+@inject Infrastructure.Config.AppSettings Settings
+@inject Services.AdminUnlockSession UnlockSession
+@implements IDisposable
+
+@if (UnlockSession.IsUnlocked(Settings))
+{
+    <RouteView RouteData="Route" DefaultLayout="typeof(AppShell)" />
+}
+else
+{
+    <PageTitle>管理员验证 · Sentinel</PageTitle>
+    <LayoutView Layout="typeof(AppShell)">
+        <div class="page">
+            <section class="card settings-members-card">
+                <div class="settings-card-head">
+                    <div>
+                        <h2>@(PasswordManager.IsPasswordSet(Settings) ? "管理员验证" : "设置管理员密码")</h2>
+                        <p>@(PasswordManager.IsPasswordSet(Settings)
+                            ? "输入管理员密码后解锁管理页面；同一窗口会话内无需重复输入。"
+                            : "首次使用请由管理员设置密码，至少 8 个字符。")</p>
+                    </div>
+                </div>
+                <form class="settings-credential-row @(PasswordManager.IsPasswordSet(Settings) ? "single" : "")" @onsubmit="Unlock" @onsubmit:preventDefault>
+                    <label class="field">
+                        <span class="field-label">管理员密码</span>
+                        <input class="input" type="password" autocomplete="@(PasswordManager.IsPasswordSet(Settings) ? "current-password" : "new-password")" @bind="_password" required />
+                    </label>
+                    @if (!PasswordManager.IsPasswordSet(Settings))
+                    {
+                        <label class="field">
+                            <span class="field-label">确认密码</span>
+                            <input class="input" type="password" autocomplete="new-password" @bind="_confirmation" required />
+                        </label>
+                    }
+                    <button type="submit" class="btn btn-primary">@(PasswordManager.IsPasswordSet(Settings) ? "解锁" : "保存并进入")</button>
+                </form>
+                @if (_error != null)
+                {
+                    <div class="inline-feedback is-err" role="alert">@_error</div>
+                }
+            </section>
+        </div>
+    </LayoutView>
+}
+
+@code {
+    [Parameter, EditorRequired] public RouteData Route { get; set; } = default!;
+    private string _password = "";
+    private string _confirmation = "";
+    private string? _error;
+
+    protected override void OnInitialized()
+    {
+        UnlockSession.Changed += OnSessionChanged;
+    }
+
+    private void OnSessionChanged() => _ = InvokeAsync(() =>
+    {
+        if (!UnlockSession.IsUnlocked(Settings))
+        {
+            _password = _confirmation = "";
+            _error = null;
+        }
+        StateHasChanged();
+    });
+
+    private void Unlock()
+    {
+        var password = _password;
+        var confirmation = _confirmation;
+        _password = _confirmation = "";
+        _error = null;
+        if (!PasswordManager.IsPasswordSet(Settings))
+        {
+            if (PasswordManager.ValidateNewAdminPassword(password) != null || password != confirmation)
+            {
+                _error = "请输入至少 8 个字符、最多 72 字节的密码，并确认两次输入一致。";
+                return;
+            }
+
+            try { PasswordManager.SetAdminPassword(Settings, password); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Settings.AdminPasswordHash = "";
+                Serilog.Log.Error(ex, "Could not save initial administrator password");
+                _error = "管理员密码保存失败，请检查设置目录的写入权限。";
+                return;
+            }
+        }
+        else if (!PasswordManager.CheckAdminPassword(Settings, password))
+        {
+            _error = "管理员密码错误。";
+            return;
+        }
+        UnlockSession.Unlock(Settings);
+    }
+
+    public void Dispose()
+    {
+        UnlockSession.Changed -= OnSessionChanged;
+    }
+}

@@ -1,17 +1,26 @@
-# Monitor.App — .NET 8 项目总结
+# Sentinel.App — .NET 8 项目总结
+
+> 产品英文名已由 Monitor 改为 **Sentinel**（可执行文件 `Sentinel.App.exe`，安装包 `Sentinel-Setup.exe`）。
+> 自 4.3.6 起已**移除本地手动计时**（页面、接口、`TimerService`、`UsageRepository`、`usage_records` 表），
+> 记录口径统一为“远程会话自动记录”。
 
 ## 项目概述
 
-公用机管理系统桌面应用，用 .NET 8 WPF + Blazor Hybrid 完整重写原 Python 版。  
+公用机远程占用监控桌面应用，Windows 常驻运行。用 .NET 8 WPF + Blazor Hybrid 实现：
+- 自动检测 **向日葵 / ToDesk / UU远程** 是否有人远程连接；
+- 监控 **计算任务**（Gurobi/Python/MATLAB 等重任务进程 + CPU/内存负载）；
+- 关机/注销保护（有计算任务时二次确认）；
+- 自动记录远程会话（开始/结束/时长/操作人/设备），本机界面 + 网页发布供他人查看。
+
 SQLite 本地数据库，单机运行，无云端依赖。
 
 ## 技术栈
 
-- .NET 8 + WPF + Blazor Server (BlazorWebView)
+- .NET 8 + WPF + Blazor Hybrid（BlazorWebView）
 - Dapper + Microsoft.Data.Sqlite
 - Serilog
 - BCrypt.Net-Next
-- ECharts (JS Interop)
+- ECharts（JS Interop）
 
 ## 如何运行
 
@@ -20,144 +29,129 @@ cd src/Monitor.App
 dotnet run
 ```
 
-运行前需确保 `bin/Debug/net8.0-windows/` 下有：
-- `config.json`（已从项目根复制）
-- `monitor.db`（已从项目根复制）
-- `wwwroot/`（构建时自动复制）
+发布/安装：`installer/build-installer.ps1` 生成 `artifacts/installer/Sentinel-Setup.exe`。
+数据目录：`C:\ProgramData\Monitor`（数据库 `monitor.db`、`config.json`、`backups`、`logs`）。
 
 ## 项目结构
 
 ```
 src/Monitor.App/
-├── Program.cs / App.xaml(.cs)       ← WPF 应用入口，初始化 DB/配置/DI/服务
-├── MainWindow.xaml(.cs)            ← 无边框窗口 + BlazorWebView + 自定义标题栏
-├── GlobalUsings.cs                 ← global using System.IO
-├── _Imports.razor                  ← Blazor 全局 using
-├── Monitor.App.csproj              ← net8.0-windows, Sdk.Razor, UseWPF
+├── App.xaml(.cs)                   ← 应用入口：初始化 DB/配置/DI/服务/Web 主机/托盘/迷你窗
+├── MainWindow.xaml(.cs)            ← 主窗口 + BlazorWebView + 关机保护(WndProc)
+├── MiniStatusWindow.xaml(.cs)      ← 顶部居中 HUD 状态条（置顶、渐隐、收起为红点）
+├── _Imports.razor / GlobalUsings.cs
+├── Monitor.App.csproj              ← net8.0-windows, Sdk.Razor, UseWPF, UseWindowsForms(托盘)
+├── Assets/                         ← 应用图标 monitor-icon.{ico,png}
 │
-├── Models/                         ← 数据模型 (POCO)
-│   ├── UsageRecord.cs              ← 包含 UseHistoryItem, UserStat, HourlyStat, DailyStat
+├── Models/
+│   ├── UsageRecord.cs              ← UseHistoryItem, UserStat, HourlyStat, DailyStat（统计模型）
 │   ├── Reservation.cs
-│   ├── RemoteSession.cs
+│   ├── RemoteSession.cs            ← 含 OperatorName/DeviceId/DeviceName/OperatorSource
 │   ├── AuditLog.cs
-│   └── AppStatus.cs               ← 包含 LocalUseInfo, RemoteControlInfo, TimerState, SidebarStatus
+│   └── AppStatus.cs                ← AppStatus/LocalUseInfo/RemoteControlInfo/ComputeInfo/JobProcessInfo/TimerState/SidebarStatus
 │
 ├── Repositories/                   ← Dapper 数据访问
-│   ├── IUsageRepository.cs + UsageRepository.cs
 │   ├── IReservationRepository.cs + ReservationRepository.cs
 │   ├── IRemoteSessionRepository.cs + RemoteSessionRepository.cs
 │   └── IAuditRepository.cs + AuditRepository.cs
 │
-├── Services/                       ← 业务逻辑
-│   ├── TimerService.cs             ← 计时核心：start/stop/state，内存状态
+├── Services/
+│   ├── RemoteMonitorService.cs     ← 轮询进程/窗口/端口检测三种远控，记录远程会话
+│   ├── ComputeMonitorService.cs    ← 计算任务/CPU/内存采样
+│   ├── StatusService.cs            ← 统一状态聚合（remote + compute + reservations）
 │   ├── ReservationService.cs       ← 预约 CRUD + 时间段冲突检测
-│   ├── StatisticsService.cs        ← 统计查询（委托给 UsageRepository）
-│   ├── StatusService.cs            ← 统一状态聚合（timer + remote + records + reservations）
-│   ├── RemoteMonitorService.cs     ← 轮询检测远程控制软件（AnyDesk 等）
+│   ├── StatisticsService.cs        ← 远程会话统计（操作人/趋势）
 │   ├── TunnelService.cs            ← cloudflared/ngrok 子进程管理
-│   ├── BackupService.cs            ← ZIP 备份数据库+配置文件
-│   └── WebAccessService.cs         ← Token 认证（ConcurrentDictionary）
+│   ├── BackupService.cs            ← ZIP 备份数据库+配置
+│   ├── WebAccessService.cs         ← 网页访问 Token/密码认证
+│   ├── AppControlService.cs        ← 恢复出厂 / 迷你窗开关等控制回调
+│   └── TimeFormat.cs               ← 时长格式化（hh:mm:ss）
 │
 ├── Infrastructure/
 │   ├── Database/
-│   │   ├── DbConnectionFactory.cs  ← SqliteConnection 工厂
-│   │   └── SchemaInitializer.cs    ← CREATE TABLE IF NOT EXISTS（4 张表）
+│   │   ├── DbConnectionFactory.cs
+│   │   └── SchemaInitializer.cs    ← 建表 + 迁移（启动时删除旧 usage_records）
 │   ├── Config/
-│   │   └── AppSettings.cs          ← 强类型配置，JSON 读写，兼容原 config.json
-│   ├── Security/
-│   │   └── PasswordManager.cs      ← BCrypt 密码哈希/验证（静态方法）
+│   │   ├── AppSettings.cs          ← 强类型配置（含 MemberDevices 成员-设备绑定）
+│   │   └── MemberDeviceBinding.cs  ← MemberName / Tool / DeviceId / Note
+│   ├── Security/PasswordManager.cs
 │   └── System/
-│       ├── InstanceLock.cs         ← Mutex 单实例锁
-│       └── ProcessDetector.cs      ← 远程工具进程检测
+│       ├── InstanceLock.cs
+│       ├── ProcessDetector.cs      ← 远控会话检测（进程 + 窗口 + 端口）
+│       └── PeerIdentityResolver.cs ← 尽力读取对端设备号（向日葵/ToDesk）
 │
-├── Api/                            ← Minimal API 端点（外部 Web 访问用）
-│   ├── AuthEndpoints.cs            ← POST /api/auth
-│   ├── StatusEndpoints.cs          ← GET /api/status
-│   ├── TimerEndpoints.cs           ← /api/timer/start|stop|state|history
-│   ├── StatisticsEndpoints.cs      ← /api/statistics/users|hourly|daily|distribution
-│   ├── ReservationEndpoints.cs     ← /api/reservations
-│   └── SettingsEndpoints.cs        ← /api/settings
+├── Api/                            ← Minimal API
+│   ├── AuthEndpoints.cs
+│   ├── StatusEndpoints.cs          ← GET /api/status（含 remote_control/compute）
+│   ├── StatisticsEndpoints.cs      ← /api/statistics/users|daily|distribution
+│   ├── ReservationEndpoints.cs
+│   ├── SettingsEndpoints.cs
+│   ├── RemoteEndpoints.cs          ← /api/remote/operator、登记码、会话列表
+│   └── WebStatusPageEndpoints.cs   ← 公共状态页 / 、/status
 │
-├── Components/                     ← Blazor UI
-│   ├── App.razor                   ← 路由
-│   ├── Layout/
-│   │   ├── AppShell.razor          ← 侧边栏 + 主内容区布局
-│   │   └── Sidebar.razor           ← 导航 + 系统状态（3 秒轮询刷新）
+├── Components/
+│   ├── App.razor
+│   ├── OnboardingDialog.razor      ← 初次配置引导（2 步：账号与登记 / 公网发布）
+│   ├── Layout/AppShell.razor、Sidebar.razor
 │   └── Pages/
-│       ├── Dashboard.razor         ← / 仪表盘：状态卡片 + 快捷计时 + 今日记录/预约
-│       ├── Timer.razor             ← /timer 计时页：大数字计时器
-│       ├── History.razor           ← /history 历史记录：筛选 + 批量删除
-│       ├── Statistics.razor        ← /statistics 统计：ECharts 饼图 + 折线图
-│       ├── ReservationPage.razor   ← /reservation 预约：新建 + 列表管理
-│       └── Settings.razor          ← /settings 设置：密码 + 备份 + 系统信息
+│       ├── Dashboard.razor         ← 仪表盘：主状态 + 计算任务 + 今日远程会话 + 预约
+│       ├── History.razor           ← 远程会话记录（筛选/删除）
+│       ├── Statistics.razor        ← 远程会话统计（操作人分布/趋势）
+│       ├── ReservationPage.razor   ← 预约管理
+│       └── Settings.razor          ← 密码/网页/公网/成员设备/桌面外观/备份
 │
 └── wwwroot/
-    ├── index.html                  ← Blazor 宿主页
-    ├── css/
-    │   └── app.css                 ← 全部样式：design tokens, 卡片, 按钮, 表格, 动画
-    └── js/
-        ├── app.js                  ← ECharts JS Interop
-        └── echarts.min.js          ← ECharts 5.5 库
+    ├── index.html
+    ├── css/app.css                 ← 设计 token（浅色默认 + 深色）、卡片、按钮、表格、动画
+    └── js/app.js、echarts.min.js
 ```
 
-## 数据库（SQLite，4 张表）
+## 数据库（SQLite）
 
-直接读写原 Python 项目的 `monitor.db`，零迁移成本。
+> `usage_records` 已下线删除（启动时自动 DROP），历史仅存于 `docs/backup/monitor-before-usage-drop-20261029.db`。
 
-- **usage_records** — 使用记录（id, user_name, start_time, end_time, duration_seconds, created_at）
 - **reservations** — 预约（id, user_name, date, start_hour, end_hour, status, created_at）
-- **remote_sessions** — 远程会话（id, remote_type, start_time, end_time, duration_seconds, is_active, created_at）
+- **remote_sessions** — 远程会话（id, remote_type, start_time, end_time, duration_seconds, is_active,
+  operator_name, source, end_reason, last_seen_at, peer_device_id, peer_device_name, operator_source）
 - **audit_log** — 审计日志（id, action, details, timestamp）
+- **schema_meta** — 结构版本（当前 schema_version = 4）
 
-## 配置文件（config.json）
+## 配置文件（config.json 关键项）
 
-20+ 个键，与 Python 版格式完全兼容。关键键：
-- admin_password_hash, default_password, web_server_password
-- web_server_port (8080), web_server_enabled
-- tunnel_enabled, tunnel_mode ("cloudflared"|"ngrok"), tunnel_cloudflared_path, tunnel_ngrok_path
-- remote_monitor_enabled, remote_monitor_interval, remote_tools (进程名列表)
-- auto_backup, backup_retention_days, backup_path
-- theme, language, window_always_on_top, minimize_to_tray
+- 账号：admin_password_hash、web_server_password_hash、operator_registration_key
+- 网页：web_server_port(8080)、web_server_enabled
+- 公网：tunnel_enabled、tunnel_mode、tunnel_*_path
+- 远控检测：remote_monitor_enabled、remote_monitor_interval
+- 计算监控：compute_monitor_enabled、compute_monitor_interval、compute_job_processes、compute_cpu_threshold_percent
+- 关机保护：shutdown_guard_enabled
+- 成员绑定：member_devices（成员名 / 工具 / 设备 ID / 备注）
+- 桌面：mini_window_enabled、mini_window_left/top、theme、density
+- 备份：auto_backup、backup_retention_days、backup_path
 
-## UI 样式要点
+## 主要功能
 
-**设计风格：** 深色控制台风，青蓝色强调色。
+1. **远控检测**：向日葵/ToDesk/UU远程 三工具；只有“会话级”信号（会话进程/窗口/端口）才判占用，后台常驻不算。
+2. **计算任务监控**：白名单进程 + CPU/内存阈值，首页主状态显示“正在计算/空闲”。
+3. **关机保护**：有计算任务时拦截关机/注销并二次确认。
+4. **操作人识别**：设备映射自动识别 + 网页登记码兜底；登记时可勾选“记住此设备”自动绑定成员。
+5. **远程会话记录**：自动开始/结束、时长、工具、设备、操作人；历史/统计均以此为准。
+6. **HUD 悬浮条**：屏幕顶部居中，显示 状态/是否跑代码/CPU/内存/远程占用；渐隐、2 秒后收起为红点。
+7. **托盘**：打开控制台 / 显示 HUD / 退出。
 
-**CSS 变量（app.css 开头）：**
-- `--bg-primary: #0f0f13` 页面背景
-- `--bg-secondary: #16161d` 侧边栏背景
-- `--bg-card: #1a1a24` 卡片背景
-- `--accent: #5b9bd5` 主色调
-- `--success: #4ecdc4` / `--danger: #e0556a` / `--warning: #f0a060`
+## UI 要点
 
-**UI 组件复用类：** `.card`, `.btn`, `.btn-primary`, `.btn-danger`, `.btn-ghost`, `.input`, `.badge`, `.badge-success`, `.badge-warning`, `.badge-danger`, `.status-dot`, `.status-dot.idle`, `.status-dot.in_use`, `.status-dot.remote_controlled`, `.sidebar`, `.sidebar-item`, `.sidebar-item.active`, `.table-row`, `.table-header`, `.kpi-value`, `.kpi-label`, `.timer-display`, `.chart-box`
+- 默认**浅色**，支持深色（右上角切换）；设计 token 集中在 `app.css` 开头。
+- 状态色：`idle` 绿、`in_use` 蓝、`remote_controlled`/`error` 红、`computing`/`unknown` 琥珀。
+- 组件复用类：`.card` `.btn` `.input` `.badge` `.status-dot` `.hero` `.kpi` 等。
 
-**窗口：** 无边框 WPF 窗口（WindowStyle=None），12px 圆角，暗色背景，40px 高自定义标题栏。
+## 组件通信
 
-## Blazor 组件通信方式
+- Blazor → Service → Repository → SQLite（直接 DI，不走 HTTP）。
+- 侧栏状态每 3 秒刷新；仪表盘每秒刷新；HUD 每秒刷新。
+- ECharts 通过 `IJSRuntime.InvokeVoidAsync("renderChart", ...)`。
 
-- **Blazor → Service → Repository → SQLite**（直接 DI 注入，不走 HTTP）
-- 侧边栏状态：`System.Threading.Timer` 每 3 秒刷新
-- 仪表盘：每 5 秒刷新
-- 计时页：每 200ms 刷新（高频更新计时器数字）
-- ECharts 图表：通过 `IJSRuntime.InvokeVoidAsync("renderChart", ...)` 调用 JS
+## 已知边界
 
-## 待完善项
-
-1. **系统托盘** — 当前未实现（原 Python 用 pystray）
-2. **窗口拖动** — 自定义标题栏的拖动逻辑已写但需测试
-3. **远程监控** — ProcessDetector 已实现但需在 Windows 上实际测试
-4. **Tunnel** — 需要 cloudflared.exe 或 ngrok.exe 在 PATH 中
-5. **ECharts** — 图表页面已写但需验证渲染效果
-6. **响应式** — 当前以 1200x800 为基准设计
-7. **错误边界** — Blazor ErrorBoundary 未添加
-8. **API 层注册** — Minimal API 端点已定义但未在 App.xaml.cs 中注册启动（当前 Blazor 直接注入 Service，API 仅预留）
-
-## 与 Python 原项目的关键行为差异（无）
-
-行为完全一致：
-- 计时器状态在内存中，重启后丢失（与 Python 同）
-- 预约冲突检测逻辑相同（时间段重叠 SQL）
-- 远程检测进程轮询间隔相同（可配置）
-- 配置文件热保存（每次修改立即写入磁盘）
-- 数据库时间格式完全相同（TEXT 列，"yyyy-MM-dd HH:mm:ss"）
+- 远控设备号来自本地配置/联系人，个别版本或工具（UU）可能读不到，需网页登记兜底。
+- “运行代码”与“远程的人”的归属尚未自动绑定（可后续做推断 + 一键改签）。
+- HUD 可覆盖窗口化/无边框全屏游戏，但无法覆盖独占全屏游戏。

@@ -1,0 +1,140 @@
+@namespace Monitor.App.Components.Shared
+@using Monitor.App.Components.Pages
+
+<section class="resource-strip" aria-label="系统资源概览">
+    <div class="resource-cells">
+        @for (var i = 0; i < 3; i++)
+        {
+            var index = i;
+            var value = Values[index];
+            var detail = index switch
+            {
+                0 => (Compute.CpuName ?? "处理器", Number(Compute.CpuTemperatureC, "°C")),
+                1 => (Compute.GpuName ?? "显卡信息不可用", Number(Compute.GpuTemperatureC, "°C")),
+                _ => (Memory(Compute.TotalMemoryMb) + " 物理内存", "已用 " + Memory(Compute.TotalMemoryUsedMb))
+            };
+            var state = value >= (index == 2 ? 85 : 80) ? "high" : value >= (index == 2 ? 70 : 60) ? "warm" : "";
+            <button type="button" class="resource-cell" aria-expanded="@((_open == index).ToString().ToLowerInvariant())"
+                    @onclick="() => _open = _open == index ? -1 : index">
+                <span class="resource-name">
+                    <Icon Name="@Icons[index]" Size="16" /> @Labels[index]
+                    <b>@(value?.ToString("F0") ?? "—")<small>@(value.HasValue ? "%" : "")</small></b>
+                </span>
+                <span class="resource-meter @state" style="@FormattableString.Invariant($"--percent:{Math.Clamp(value ?? 0,0,100):F1}%")"></span>
+                <span class="resource-note"><span title="@detail.Item1">@detail.Item1</span><span>@(Available ? detail.Item2 : "未获取")</span></span>
+            </button>
+        }
+    </div>
+    @if (_open >= 0)
+    {
+        <div class="sensor-body">
+            <div class="sensor-graph">
+                <div><strong>@Labels[_open] 使用率</strong> · 最近 15 分钟</div>
+                @if (_history.Count(h => h.Values[_open].HasValue) >= 2)
+                {
+                    var line = Series(out var area);
+                    <svg viewBox="0 0 480 72" preserveAspectRatio="none" role="img" aria-label="@($"{Labels[_open]} 使用率趋势，范围 0 至 100%")">
+                        <path d="M0 1H480 M0 36H480 M0 71H480" stroke="var(--line)" />
+                        @if (area.Length > 0)
+                        {
+                            <path d="@area" fill="var(--active)" />
+                        }
+                        <path d="@line" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke" />
+                    </svg>
+                    <div class="sensor-dates"><span>@_history[0].At.ToString("HH:mm:ss")</span><span>@_history[^1].At.ToString("HH:mm:ss")</span></div>
+                }
+                else
+                {
+                    <p>@(Values[_open].HasValue ? "正在积累样本" : "暂无读数")</p>
+                }
+            </div>
+            <div class="sensor-rank">
+                @if (!Available)
+                {
+                    <span>当前监测数据不可用</span>
+                }
+                else if (_open == 1)
+                {
+                    <div>功耗 <b>@Number(Compute.GpuPowerW, "W")</b></div>
+                    <div>可用显存 <b>@Memory(GpuReading.FreeMemory(Compute.GpuMemoryUsedMb, Compute.GpuMemoryTotalMb))</b></div>
+                    <div>显存总量 <b>@Memory(Compute.GpuMemoryTotalMb)</b></div>
+                    @if (Compute.Gpus.Count > 1)
+                    {
+                        @foreach (var gpu in Compute.Gpus)
+                        {
+                            <div><span>@gpu.Name</span><b>@Number(gpu.Load, "%") · @Memory(gpu.MemoryFreeMb)</b></div>
+                        }
+                    }
+                }
+                else
+                {
+                    @if (_open == 0)
+                    {
+                        <strong>@Number(Compute.CpuCoreCount > 0 ? Compute.CpuCoreCount : null, "核") · @Number(Compute.CpuFrequencyMhz > 0 ? Compute.CpuFrequencyMhz / 1000 : null, "GHz","F2") · @Number(Compute.CpuPowerW,"W","F1")</strong>
+                    }
+                    else
+                    {
+                        <strong>可用内存 @Memory(Compute.MemAvailableMb)</strong>
+                    }
+                    @foreach (var process in Compute.Processes.OrderByDescending(p => _open == 0 ? p.CpuPercent : p.WorkingSetMb).Take(3))
+                    {
+                        <div><span>@(process.ScriptName ?? process.Name) · @process.Pid</span><b>@(_open == 0 ? TaskView.CpuText(process.CpuPercent) : Memory(process.WorkingSetMb))</b></div>
+                    }
+                }
+            </div>
+            <button type="button" class="desk-icon" aria-label="收起资源详情" @onclick="() => _open = -1">×</button>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public ComputeInfo Compute { get; set; } = default!;
+    private static readonly string[] Labels = ["CPU", "GPU", "内存"];
+    private static readonly string[] Icons = ["cpu", "gpu", "ram"];
+    private int _open = -1;
+    private bool Available => Compute.Status is "idle" or "busy";
+    private double?[] Values = [];
+    private readonly List<(long Tick, DateTime At, double?[] Values)> _history = [];
+    private static string Number(double? n, string unit, string format = "F0") => n.HasValue ? $"{n.Value.ToString(format)} {unit}" : "—";
+    private static string Memory(double? mb) => Number(mb / 1024, "GB", "F1");
+
+    protected override void OnParametersSet()
+    {
+        Values = Available ? [Compute.CpuUsagePercent, Compute.GpuLoadPercent, Compute.MemoryUsagePercent] : [null, null, null];
+        var cutoff = Environment.TickCount64 - 900_000;
+        if (_history.Count > 0 && _history[0].Tick < cutoff) _history.RemoveAll(h => h.Tick < cutoff);
+        if (!Available || Compute.SampledAtTick is not long tick || (_history.Count > 0 && tick == _history[^1].Tick)) return;
+        _history.Add((tick, DateTime.TryParse(Compute.CheckedAt, out var time) ? time : DateTime.Now, Values));
+    }
+
+    private string Series(out string area)
+    {
+        var span = Math.Max(1, _history[^1].Tick - _history[0].Tick);
+        var path = new System.Text.StringBuilder();
+        var fill = new System.Text.StringBuilder();
+        long? last = null;
+        double? segStart = null, segEnd = null;
+        void CloseSeg()
+        {
+            if (segStart.HasValue && segEnd.HasValue && segEnd.Value > segStart.Value)
+                fill.Append(FormattableString.Invariant($"L{segEnd.Value:F2} 71L{segStart.Value:F2} 71Z"));
+            segStart = segEnd = null;
+        }
+        foreach (var sample in _history)
+        {
+            if (sample.Values[_open] is not double value) { CloseSeg(); last = null; continue; }
+            var x = 480d * (sample.Tick - _history[0].Tick) / span;
+            var y = 71 - Math.Clamp(value, 0, 100) * .7;
+            var startNew = last is null || sample.Tick - last > 12000;
+            if (startNew) { CloseSeg(); segStart = x; }
+            segEnd = x;
+            var cmd = FormattableString.Invariant($"{(startNew ? 'M' : 'L')}{x:F2} {y:F2}");
+            path.Append(cmd);
+            fill.Append(cmd);
+            last = sample.Tick;
+        }
+        CloseSeg();
+        area = fill.ToString();
+        return path.ToString();
+    }
+}

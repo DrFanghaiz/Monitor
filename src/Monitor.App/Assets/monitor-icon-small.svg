@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Sentinel · Fold</title>
+  <defs>
+    <linearGradient id="crown" gradientUnits="userSpaceOnUse" x1="177" y1="359" x2="842" y2="42">
+      <stop offset="0" stop-color="#0646d9"/>
+      <stop offset="0.26" stop-color="#057ff0"/>
+      <stop offset="0.65" stop-color="#039ee3"/>
+      <stop offset="1" stop-color="#039edd"/>
+    </linearGradient>
+    <linearGradient id="tail" gradientUnits="userSpaceOnUse" x1="142" y1="345" x2="852" y2="53">
+      <stop offset="0" stop-color="#2114a2"/>
+      <stop offset="0.29" stop-color="#283dd9"/>
+      <stop offset="0.64" stop-color="#215df7"/>
+      <stop offset="1" stop-color="#179fff"/>
+    </linearGradient>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="240" y1="309" x2="761" y2="728">
+      <stop offset="0" stop-color="#073bb2"/>
+      <stop offset="0.16" stop-color="#0739b1"/>
+      <stop offset="0.36" stop-color="#0867eb"/>
+      <stop offset="0.51" stop-color="#248dff"/>
+      <stop offset="0.68" stop-color="#185ff3"/>
+      <stop offset="0.88" stop-color="#202ab4"/>
+      <stop offset="1" stop-color="#2023ac"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(-39.936 -18.432) scale(1.078 1.036)">
+    <path d="M114 424C114 343 201 301 294 292L835 515C883 535 910 561 910 600C910 681 823 723 730 732L189 509C141 489 114 463 114 424Z" fill="url(#fold)" />
+  <g>
+    <path d="M114 424C114 369 135 325 180 278L333 121Q387 65 470 65H857C907 65 924 103 891 138L749 285Q702 334 629 334H342C196 334 114 352 114 424Z" fill="url(#crown)" />
+  </g>
+  <g transform="rotate(180 512 512)">
+    <path d="M114 424C114 369 135 325 180 278L333 121Q387 65 470 65H857C907 65 924 103 891 138L749 285Q702 334 629 334H342C196 334 114 352 114 424Z" fill="url(#tail)" />
+  </g>
+  </g>
+</svg>

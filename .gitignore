@@ -15,6 +15,9 @@ new_mn/
 legacy/
 diagnostics/
 design-previews/
+docs/design/previews/
+docs/backup/
+docs/install-test/
 
 # ===== IDE / tooling =====
 .vs/
@@ -39,6 +42,15 @@ venv/
 CURRENT_DIRECTORY_CONTENTS.txt
 docs/chat/
 *.log
-!docs/install-test/*.log
 .DS_Store
 Thumbs.db
+
+# ===== 验证脚本输出（截图证据，可随时重跑生成） =====
+tools/out/
+tools/nsis/
+
+# 临时备用输出目录（构建被锁定时的绕道）
+src/Monitor.App/bin-gpu/
+
+# 临时文档脚本
+.tmp_doc/

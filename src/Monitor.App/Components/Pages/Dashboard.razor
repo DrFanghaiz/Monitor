@@ -1,15 +1,18 @@
-@page "/"
+﻿@page "/"
 @namespace Monitor.App.Components.Pages
 @inject StatusService StatusService
-@inject Services.TimerService TimerService
-@inject RemoteMonitorService RemoteMonitorService
+@inject ComputeMonitorService ComputeMonitorService
 @inject Services.TunnelService TunnelService
+@inject Services.AdminUnlockSession UnlockSession
 @inject IRemoteSessionRepository RemoteSessionRepo
+@inject Infrastructure.Config.AppSettings AppSettings
+@using Monitor.App.Infrastructure.Security
+@using System.Globalization
 @implements IDisposable
 
-<PageTitle>控制台 · Monitor</PageTitle>
+<PageTitle>控制台 · Sentinel</PageTitle>
 
-<div class="page">
+<div class="page page-dashboard" data-tray-idle="@(CanRelease ? "true" : "false")">
     @if (_status != null)
     {
         var rc = _status.RemoteControl;
@@ -17,266 +20,413 @@
         var cs = _status.ComputerStatus;
         var comp = _status.Compute;
         var display = GetRemoteDisplay(cs, rc, comp);
-        var heroState = GetHeroState(cs, rc, comp);
+        var computeAvailable = comp.Status is "idle" or "busy";
+        var computeStatusLabel = comp.Status switch
+        {
+            "disabled" => "计算监测已关闭",
+            "error" => "计算监测异常",
+            "stale" => "计算监测数据已过期",
+            _ => "计算状态检测中"
+        };
         var ts = _tunnelState;
-        var occ = GetOccupied(rc, comp);
-        var cpuClass = comp.CpuUsagePercent >= 80 ? "crit" : (comp.CpuUsagePercent >= 60 ? "warn" : "");
-        var memClass = comp.MemoryUsagePercent >= 85 ? "crit" : (comp.MemoryUsagePercent >= 70 ? "warn" : "");
-
-        <div class="stack">
-            @* ===== HERO STATUS ===== *@
-            <section class="hero @heroState">
-                <div class="hero-grid">
-                    <div>
-                        <div class="hero-eyebrow">当前状态</div>
-                        <div class="hero-line"><span class="hero-dot"></span><span class="hero-label">@display.Label</span></div>
-                        <p class="hero-tip">@display.Tip</p>
-                    </div>
-                    <div class="hero-facts">
-                        <div class="fact"><div class="k">远程工具</div><div class="v">@ToolText(rc)</div></div>
-                        <div class="fact"><div class="k">操作人</div><div class="v">@(isRemote ? (rc.OperatorName ?? "未登记") : "—")</div></div>
-                        <div class="fact"><div class="k">开始时间</div><div class="v mono">@(isRemote && rc.StartTime != null ? rc.StartTime : "—")</div></div>
-                        <div class="fact"><div class="k">已占用时长</div><div class="v mono">@(isRemote ? rc.ElapsedFormatted : "—")</div></div>
-                    </div>
-                </div>
-
-                @if (isRemote && rc.Conflict)
+        IReadOnlyList<JobProcessInfo> processes = computeAvailable ? comp.Processes : [];
+        var today = DateTime.Today;
+        var devText = DeviceText(rc);
+        var coordinationUrl = Infrastructure.Config.AppSettings.NormalizeCoordinationUrl(AppSettings.PublicCoordinationUrl);
+        var remoteUnidentified = isRemote && string.IsNullOrWhiteSpace(rc.OperatorName);
+        var identityPending = remoteUnidentified && rc.IdentityPending && !rc.Conflict;
+        var pendingCount = processes.Count(x => x.OwnerStatus != "confirmed");
+        var filtered = VisibleProcesses(processes);
+        var hasOwner = isRemote && !remoteUnidentified && !rc.Conflict;
+        var title = hasOwner ? $"{rc.OperatorName}正在远控" : display.Label;
+        var tip = identityPending ? "正在识别使用人…" : remoteUnidentified && !rc.Conflict ?
+            (rc.HasConfirmedDevice ? "设备未绑定" : "使用人未识别") + "，连接前请先协调。" : display.Tip;
+        <header class="page-header">
+            <h1 class="page-title">控制台</h1>
+            <div class="head-right">
+                <span class="desk-time">@StartClock(_status.Timestamp) 更新</span>
+                @if (coordinationUrl != null)
                 {
-                    <div class="banner danger">&#9888; 检测到 @rc.ActiveToolCount 个远程工具同时在线，可能多人同时控制，请先确认协调后再连接。</div>
+                    <a class="btn btn-secondary" href="@coordinationUrl" target="_blank" rel="noopener noreferrer">团队协调 <Icon Name="external-link" Size="15" /></a>
                 }
-                else if (isRemote && string.IsNullOrEmpty(rc.OperatorName))
+            </div>
+        </header>
+        <div class="dash-body">
+            @if (!PasswordManager.IsPasswordSet(AppSettings))
+            {
+                <div class="banner warning" style="margin:0;justify-content:space-between">
+                    <span>尚未设置管理员密码，管理页面与公网发布暂未启用安全保护。</span>
+                    <button type="button" class="btn btn-primary btn-sm" @onclick="() => UnlockSession.RequestOnboarding()">立即设置</button>
+                </div>
+            }
+
+            <section class="occupancy @display.Kind">
+                <div>
+                    <h2 title="@title"><i></i><span>@title</span></h2>
+                    <p>@tip</p>
+                </div>
+                @if (isRemote)
                 {
-                    <div class="banner warning">&#9888; 有人正在远程使用但尚未登记操作人，请督促其登记。</div>
+                    <div class="occ-fact"><span>远控工具</span><b title="@ToolText(rc)">@ToolName(rc)</b><span title="@devText">@devText</span></div>
+                    <div class="occ-fact"><span>已占用时长</span><b class="duration">@rc.ElapsedFormatted</b><span title="@rc.StartTime">@StartClock(rc.StartTime) 开始</span></div>
                 }
-
-                <div class="hero-foot">
-                    <div class="pub">
-                        @if (!string.IsNullOrEmpty(ts.PublicUrl))
-                        {
-                            <span class="tag">公网</span>
-                            <a href="@($"{ts.PublicUrl}/status")">@GetHostText(ts.PublicUrl)</a>
-                        }
-                        else if (!string.IsNullOrEmpty(ts.Error))
-                        {
-                            <span class="tag">公网</span><span class="muted">@ShortTunnelError(ts.Error)</span>
-                        }
-                        else if (ts.Running)
-                        {
-                            <span class="tag">公网</span><span class="muted">连接中</span>
-                        }
-                        else
-                        {
-                            <span class="tag">公网</span><span class="muted">未启动</span>
-                        }
-                    </div>
-                    <div class="op">
-                        @if (isRemote && string.IsNullOrEmpty(rc.OperatorName))
-                        {
-                            <input class="input" @bind="_operatorInput" placeholder="登记操作人姓名" />
-                            <button class="btn btn-primary btn-sm" @onclick="RegisterOperator"
-                                    disabled="@(string.IsNullOrWhiteSpace(_operatorInput))">登记</button>
-                        }
-                        else if (isRemote && !string.IsNullOrEmpty(rc.OperatorName))
-                        {
-                            <span class="operator-current">操作人：<strong>@rc.OperatorName</strong></span>
-                            @if (!_showOperatorModify)
-                            {
-                                <button class="btn btn-ghost btn-sm" @onclick="ShowModifyOperator">修改</button>
-                            }
-                            else
-                            {
-                                <input class="input" @bind="_operatorInput" placeholder="新姓名" />
-                                <button class="btn btn-primary btn-sm" @onclick="RegisterOperator"
-                                        disabled="@(string.IsNullOrWhiteSpace(_operatorInput))">确认</button>
-                                <button class="btn btn-ghost btn-sm" @onclick="CancelModifyOperator">取消</button>
-                            }
-                        }
-                        @if (!string.IsNullOrEmpty(_operatorMsg))
-                        {
-                            <span class="primary-msg">@_operatorMsg</span>
-                        }
-                    </div>
-                </div>
+                else
+                {
+                    <div class="occ-fact"><span>计算进程</span><b>@(computeAvailable ? $"{processes.Count} 个" : "—")</b><span>@(computeAvailable ? $"{pendingCount} 个待确认" : computeStatusLabel)</span></div>
+                    <div class="occ-fact"><span>@(processes.Count > 0 ? "最长运行时长" : "远程控制")</span><b>@(processes.Count > 0 ? Fmt(processes.Max(x => x.ElapsedSeconds)) : rc.Status == "idle" ? "未连接" : "待确认")</b></div>
+                }
+                <button class="desk-icon" type="button" title="占用与公网详情" aria-expanded="@(_showSession ? "true" : "false")" @onclick="() => { _showSession = !_showSession; _showRemote = false; }"><Icon Name="@(_showSession ? "down" : "right")" /></button>
             </section>
+            @if (isRemote && rc.Conflict)
+            {
+                <div class="banner danger">&#9888; @(rc.ActiveToolCount >= 2 ? $"检测到 {rc.ActiveToolCount} 个远程工具同时在线" : "检测到同一远程工具有多台设备同时连接")，请先确认协调后再连接。</div>
+            }
 
-            @* ===== KPI ===== *@
-            <section class="kpi">
-                <div class="card">
-                    <div class="k">CPU 使用率</div>
-                    <div class="v">@($"{comp.CpuUsagePercent:F0}%")</div>
-                    <div class="bar @cpuClass"><i style="@($"width:{Math.Clamp(comp.CpuUsagePercent, 0, 100):F0}%")"></i></div>
-                    <div class="note">整机实时 · @Environment.ProcessorCount 核</div>
-                </div>
-                <div class="card">
-                    <div class="k">内存</div>
-                    <div class="v">@($"{comp.MemoryUsagePercent:F0}%")</div>
-                    <div class="bar @memClass"><i style="@($"width:{Math.Clamp(comp.MemoryUsagePercent, 0, 100):F0}%")"></i></div>
-                    <div class="note">已用 @($"{comp.TotalMemoryUsedMb / 1024.0:F1}") / @($"{comp.TotalMemoryMb / 1024.0:F1}") GB</div>
-                </div>
-                <div class="card">
-                    <div class="k">计算任务</div>
-                    <div class="v">@comp.ProcessCount</div>
-                    <div class="bar"><i style="@(comp.ProcessCount > 0 ? "width:100%" : "width:0%")"></i></div>
-                    <div class="note">白名单进程</div>
-                </div>
-                <div class="card">
-                    <div class="k">已占用</div>
-                    <div class="v" style="font-size:22px">@occ.Value</div>
-                    <div class="bar @occ.BarClass"><i style="@($"width:{occ.Pct:F0}%")"></i></div>
-                    <div class="note">@occ.Note</div>
-                </div>
-            </section>
-
-            @* ===== MAIN GRID ===== *@
-            <section class="grid-2">
-                <div class="stack">
-                    <div class="card">
-                        <div class="card-head">
-                            <h2 class="section-title">计算任务</h2>
-                            <span class="card-sub">@(comp.IsBusy ? $"{comp.ProcessCount} 个运行中" : "实时监控")</span>
+            @if (_showSession || ts.HealthState is "error" or "rechecking" or "tunnel_up_probe_failed")
+            {
+                <div class="occupancy-details">
+                    @if (_showSession)
+                    {
+                        <div class="task-seg" role="group" aria-label="查看详情">
+                            <button type="button" aria-pressed="@(!_showRemote ? "true" : "false")" @onclick="() => _showRemote = false">计算进程</button>
+                            <button type="button" aria-pressed="@(_showRemote ? "true" : "false")" @onclick="() => { CancelProcessOwner(); _remoteSessions = RemoteSessionRepo.GetRecentRemoteSessions(20); _showRemote = true; }">远程会话</button>
                         </div>
-                        @if (comp.Processes.Any())
+                        <span>@OperatorText(rc, isRemote)　@StartDate(rc.StartTime)</span>
+                    }
+                    @if (ts.HealthState == "connected" && ts.PublicUrl is { } publicUrl)
+                    {
+                        <div class="pub is-ok">
+                            <span class="pub-label"><i class="pub-dot" aria-hidden="true"></i>公网</span>
+                            <a class="pub-link" href="@publicUrl.TrimEnd('/')">@GetHostText(publicUrl)</a>
+                        </div>
+                    }
+                    else if (ts.HealthState == "rechecking" && (ts.PublicUrl ?? ts.LastVerifiedUrl) is { } recheckUrl)
+                    {
+                        <div class="pub is-warn">
+                            <span class="pub-label"><i class="pub-dot" aria-hidden="true"></i>公网</span>
+                            <a class="pub-link" href="@recheckUrl.TrimEnd('/')">@GetHostText(recheckUrl)</a>
+                            <span class="pub-sep" aria-hidden="true">·</span>
+                            <a class="pub-action" href="/settings">复查中 <span aria-hidden="true">›</span></a>
+                        </div>
+                    }
+                    else if (ts.HealthState == "tunnel_up_probe_failed" && (ts.LastVerifiedUrl ?? ts.ConfiguredUrl) is { } configuredUrl)
+                    {
+                        var probeLabel = ts.FailureCategory switch
                         {
-                            <div class="data-list">
-                                @foreach (var p in comp.Processes.Take(6))
+                            "dns_failed" => "DNS 失败",
+                            "tls_failed" => "TLS 失败",
+                            "connect_timeout" or "probe_timeout" => "回测超时",
+                            _ => "回测失败"
+                        };
+                        <div class="pub is-warn">
+                            <span class="pub-label"><i class="pub-dot" aria-hidden="true"></i>公网</span>
+                            <a class="pub-link" href="@configuredUrl.TrimEnd('/')">@GetHostText(configuredUrl)</a>
+                            <span class="pub-sep" aria-hidden="true">·</span>
+                            <a class="pub-action" href="/settings">@probeLabel <span aria-hidden="true">›</span></a>
+                        </div>
+                    }
+                    else
+                    {
+                        var (pubState, pubLabel, pubAction) = ts.HealthState switch
+                        {
+                            "error" => ("is-err", "公网异常", "前往设置"),
+                            "starting" => ("is-busy", "公网连接中", "查看"),
+                            "rechecking" => ("is-warn", "公网复查中", "查看"),
+                            "tunnel_up_probe_failed" => ("is-warn", ts.FailureCategory switch
+                            {
+                                "dns_failed" => "公网 DNS 失败",
+                                "tls_failed" => "公网 TLS 失败",
+                                "connect_timeout" or "probe_timeout" => "公网回测超时",
+                                _ => "公网回测失败"
+                            }, "前往设置"),
+                            _ => ("is-idle", "公网未开启", "去配置")
+                        };
+                        <a class="pub pub-cta @pubState" href="/settings">
+                            <span class="pub-label"><i class="pub-dot" aria-hidden="true"></i>@pubLabel</span>
+                            <span class="pub-sep" aria-hidden="true">·</span>
+                            <span class="pub-action">@pubAction <span aria-hidden="true">›</span></span>
+                        </a>
+                    }
+                </div>
+            }
+            <ResourceStrip Compute="comp" />
+
+            @if (!_showRemote)
+            {
+                <section class="desk-process" id="compute-processes">
+                    <div class="card-head">
+                        <h2 class="section-title">计算进程 <small>@(filtered.Count != processes.Count ? $"{filtered.Count} / {processes.Count}" : computeAvailable ? processes.Count.ToString() : "—")</small></h2>
+                        @if (pendingCount > 0 || _pendingOnly)
+                        {
+                            <button type="button" class="pending-filter" aria-pressed="@(_pendingOnly ? "true" : "false")" @onclick="() => { CancelProcessOwner(); _pendingOnly = !_pendingOnly; }">待确认 @pendingCount</button>
+                        }
+                        <span class="head-right">
+                            <span class="desk-search">
+                                <input type="search" class="input process-query" placeholder="进程、项目或成员" aria-label="搜索计算进程" @bind="_search" @bind:event="oninput" @bind:after="CancelProcessOwner" />
+                                <kbd aria-hidden="true">/</kbd>
+                            </span>
+                            <span class="task-seg" role="group" aria-label="进程分组方式">
+                                <button class="task-seg-btn @(_groupMode == "owner" ? "is-on" : "")" type="button" aria-pressed="@(_groupMode == "owner" ? "true" : "false")" @onclick='() => SetGroupMode("owner")'>按人</button>
+                                <button class="task-seg-btn @(_groupMode == "status" ? "is-on" : "")" type="button" aria-pressed="@(_groupMode == "status" ? "true" : "false")" @onclick='() => SetGroupMode("status")'>按状态</button>
+                                <button class="task-seg-btn @(_groupMode == "none" ? "is-on" : "")" type="button" aria-pressed="@(_groupMode == "none" ? "true" : "false")" @onclick='() => SetGroupMode("none")'>不分组</button>
+                            </span>
+                        </span>
+                    </div>
+                    @if (filtered.Count > 0)
+                    {
+                        <div class="tc-scroll" tabindex="0" aria-label="进程列表">
+                            <table class="tc-table" aria-label="计算进程明细">
+                                <thead class="tc-dhead">
+                                    <tr>
+                                        <th scope="col">进程与项目</th>
+                                        <th scope="col">运行环境</th>
+                                        <th scope="col">使用人</th>
+                                        @foreach (var field in SortFields)
+                                        {
+                                            <th scope="col" aria-sort="@(field != _sort ? "none" : _descending ? "descending" : "ascending")">
+                                                <button type="button" @onclick="() => Sort(field)">@field@(_sort == field ? (_descending ? " ↓" : " ↑") : "")</button>
+                                            </th>
+                                        }
+                                        <th scope="col" aria-label="详情"></th>
+                                    </tr>
+                                </thead>
+                                @foreach (var group in BuildProcessSections(filtered))
                                 {
-                                    <div class="data-row">
-                                        <div class="row-main" style="display:block;width:100%">
+                                    var open = !_collapsed.Contains(group.Key);
+                                    <tbody @key="group.Key">
+                                        @if (group.Title is not null)
+                                        {
+                                            <tr class="process-group"><td colspan="8">
+                                                <button class="sec-head @(open ? "is-open" : "")" type="button"
+                                                    @onclick="() => ToggleSection(group.Key)" aria-expanded="@(open ? "true" : "false")">
+                                                    <svg class="sec-caret" width="8" height="10" viewBox="0 0 8 10" aria-hidden="true"><path d="M1 1l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                                                    <span class="sec-title">@group.Title</span>
+                                                    <span class="sec-sub">@group.Processes.Count 个进程</span>
+                                                </button>
+                                            </td></tr>
+                                        }
+                                        @if (open)
+                                        {
+                                            @foreach (var p in group.Processes)
+                                            {
+                                                var name = p.ScriptName ?? (p.ModuleName is { } module ? $"-m {module}" : p.Name);
+                                                var cpu = TaskView.CpuText(p.CpuPercent);
+                                                var memory = FmtMem(p.WorkingSetMb);
+                                                var hasStart = DateTime.TryParseExact(p.StartTime, "yyyy-MM-dd HH:mm:ss",
+                                                    CultureInfo.InvariantCulture, DateTimeStyles.None, out var start);
+                                                var startFormat = start.Date == today ? "HH:mm"
+                                                    : start.Year == today.Year ? "MM-dd HH:mm" : "yyyy-MM-dd HH:mm";
+                                                var expanded = _expanded == (p.Pid, p.StartTimeUtcTicks);
+                                                <tr class="tc-drow @(expanded ? "expanded" : "")" @key="(p.Pid, p.StartTimeUtcTicks)" @onclick="() => ToggleProcess(p)">
+                                                    <td>
+                                                        <div class="process-entry">
+                                                            @if (TaskView.IdeIcon(p.Editor) is { } processLogo)
+                                                            {
+                                                                if (TaskView.IdeIconMasked(p.Editor))
+                                                                {
+                                                                    <span class="ide-logo ide-logo-mask" style="@($"--mask:url({processLogo})")" aria-hidden="true"></span>
+                                                                }
+                                                                else
+                                                                {
+                                                                    <img class="ide-logo" src="@processLogo" alt="" />
+                                                                }
+                                                            }
+                                                            <div>
+                                                                <strong class="tc-dname" title="@name">@name</strong>
+                                                                <div class="tc-meta" title="@p.Project">
+                                                                    @if (p.EntryUnconfirmed)
+                                                                    {
+                                                                        <span>计算入口待确认</span>
+                                                                    }
+                                                                    @if (!string.IsNullOrWhiteSpace(p.Project))
+                                                                    {
+                                                                        <span>@p.Project</span>
+                                                                    }
+                                                                    <span>PID @p.Pid</span>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    </td>
+                                                    <td>
+                                                        <span class="tc-ide">
+                                                            <span>@TaskView.IdeText(p.Editor)</span>
+                                                        </span>
+                                                        @if (!string.IsNullOrWhiteSpace(p.CondaEnvironment))
+                                                        {
+                                                            <span class="tc-conda">Conda · @p.CondaEnvironment</span>
+                                                        }
+                                                    </td>
+                                                    <td @onclick:stopPropagation>
+                                                        @if (p.StartTimeUtcTicks.HasValue && UnlockSession.IsUnlocked(AppSettings) && AppSettings.MemberRoster.Length > 0)
+                                                        {
+                                                            <MemberPicker Names="AppSettings.MemberRoster.OrderBy(n => n, StringComparer.CurrentCulture)"
+                                                                          Value="@(p.OwnerStatus == "confirmed" ? p.OwnerName : "")"
+                                                                          ValueChanged="v => QuickSetProcessOwner(p, v)"
+                                                                          DisplayText="@OwnerText(p)"
+                                                                          TriggerClass="@(p.OwnerStatus == "confirmed" ? "owner-btn" : "pending-btn")"
+                                                                          TriggerTitle="@(p.OwnerStatus == "confirmed" ? "点击更改使用人" : "点击确认使用人")"
+                                                                          ShowChevron="false"
+                                                                          AllowClear="@(p.OwnerStatus == "confirmed")"
+                                                                          HeaderLabel="选择使用人"
+                                                                          HeaderMeta="@name" />
+                                                        }
+                                                        else if (p.StartTimeUtcTicks.HasValue)
+                                                        {
+                                                            <button type="button" class="@(p.OwnerStatus == "confirmed" ? "owner-btn" : "pending-btn")"
+                                                                    title="@(p.OwnerStatus == "confirmed" ? "点击更改使用人" : "点击确认使用人")"
+                                                                    @onclick="() => EditProcessOwner(p)">@OwnerText(p)</button>
+                                                        }
+                                                        else
+                                                        {
+                                                            <span class="@(p.OwnerStatus == "confirmed" ? "" : "desk-pending")" title="@OwnerText(p)">@OwnerText(p)</span>
+                                                        }
+                                                    </td>
+                                                    <td class="tc-time">
+                                                        @if (hasStart)
+                                                        {
+                                                            <time datetime="@(start.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture))" title="@p.StartTime">@start.ToString(startFormat, CultureInfo.InvariantCulture)</time>
+                                                        }
+                                                        else
+                                                        {
+                                                            <span title="启动时间不可用">—</span>
+                                                        }
+                                                    </td>
+                                                    <td class="tc-time">@(hasStart ? TaskView.DurText(p.ElapsedSeconds) : "—")</td>
+                                                    <td class="tc-resource">@cpu</td>
+                                                    <td class="tc-resource">@memory</td>
+                                                    <td><button class="desk-icon" type="button" aria-label="@($"{name} 详情")" aria-expanded="@(expanded ? "true" : "false")" @onclick:stopPropagation @onclick="() => ToggleProcess(p)"><Icon Name="@(expanded ? "down" : "right")" Size="14" /></button></td>
+                                                </tr>
+                                                @if (expanded)
+                                                {
+                                                    <tr class="process-detail">
+                                                        <td colspan="8"><sentinel-process-detail>
+                                                            <span>进程　<b>@p.Name</b></span>
+                                                            <span>项目　<b title="@p.Project">@(string.IsNullOrWhiteSpace(p.Project) ? "—" : p.Project)</b></span>
+                                                            <span>PID　<b>@p.Pid</b></span>
+                                                            <button class="btn btn-secondary btn-sm" disabled="@(!p.StartTimeUtcTicks.HasValue)" @onclick="() => EditProcessOwner(p)">@(p.OwnerStatus == "confirmed" ? "修改归属" : "确认使用人")</button>
+                                                        </sentinel-process-detail></td>
+                                                    </tr>
+                                                }
+                                            }
+                                        }
+                                    </tbody>
+                                }
+                            </table>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="empty-state">@(processes.Count > 0 ? "没有符合条件的进程" : computeAvailable ? comp.Message ?? "未检测到计算进程" : computeStatusLabel)</div>
+                    }
+                </section>
+                @if (computeAvailable)
+                {
+                    <div class="process-summary">
+                        <span>@processes.Count 个进程　·　@(processes.Count - pendingCount) 个已归属　·　@pendingCount 个待确认</span>
+                        @if (!string.IsNullOrWhiteSpace(_quickOwnerError))
+                        {
+                            <span class="head-toast is-err" role="alert">@_quickOwnerError</span>
+                        }
+                    </div>
+                }
+            }
+            else
+            {
+                var todaySessions = _remoteSessions.Where(s => IsToday(s.StartTime)).ToList();
+                var visibleSessions = (_sessionTab == "today" ? todaySessions : _remoteSessions).Take(8).ToList();
+                <div class="card" id="remote-sessions">
+                    <div class="card-head">
+                        <h2 class="section-title">远程会话</h2>
+                        <span class="head-right">
+                            <span class="card-sub">@(_sessionTab == "today" ? $"今日 {todaySessions.Count} 条" : $"最近 {visibleSessions.Count} 条")</span>
+                            <span class="task-seg" role="group" aria-label="远程会话范围">
+                                <button class="task-seg-btn @(_sessionTab == "recent" ? "is-on" : "")" type="button" @onclick='() => _sessionTab = "recent"'>最近</button>
+                                <button class="task-seg-btn @(_sessionTab == "today" ? "is-on" : "")" type="button" @onclick='() => _sessionTab = "today"'>今日 (@todaySessions.Count)</button>
+                            </span>
+                        </span>
+                    </div>
+                    @if (!visibleSessions.Any())
+                    {
+                        <div class="empty-state">@(_sessionTab == "today" ? "今日暂无远程会话" : "暂无远程会话记录")</div>
+                    }
+                    else
+                    {
+                        <div class="data-list">
+                            @foreach (var s in visibleSessions)
+                            {
+                                var peer = string.IsNullOrWhiteSpace(s.PeerDeviceName) ? DeviceSuffix(s.PeerDeviceId) : s.PeerDeviceName;
+                                <div class="data-row">
+                                    <div class="row-main">
+                                        <div class="avatar">@GetInitial(s.OperatorName ?? "?")</div>
+                                        <div>
                                             <div class="row-title">
-                                                <span style="font-family:var(--font-mono)">@p.Name</span>
-                                                <span class="row-subtitle" style="display:inline">PID @p.Pid</span>
+                                                @(string.IsNullOrWhiteSpace(s.OperatorName) ? "使用人未识别" : s.OperatorName)
+                                                <span class="badge badge-neutral" style="margin-left:6px">@s.RemoteType</span>
+                                                @if (IsActiveSession(s))
+                                                { <span class="badge badge-danger" style="margin-left:6px">活跃</span> }
                                             </div>
-                                            <div class="pbar"><i style="@($"width:{Math.Clamp(p.CpuPercent, 0, 100):F0}%")"></i></div>
-                                            <div class="row-subtitle">CPU @($"{p.CpuPercent:F1}%") · 内存 @($"{p.WorkingSetMb:F0} MB") · 已运行 @p.ElapsedFormatted</div>
+                                            <div class="row-subtitle">
+                                                @s.StartTime@(s.EndTime != null ? " → " + s.EndTime : "")
+                                                @if (!string.IsNullOrWhiteSpace(peer))
+                                                { <span> · @peer</span> }
+                                            </div>
                                         </div>
                                     </div>
-                                }
-                            </div>
-                        }
-                        else
-                        {
-                            <div class="empty-state">@(comp.Message ?? "未检测到计算任务")</div>
-                        }
-                    </div>
-
-                    <div class="card">
-                        <div class="card-head">
-                            <h2 class="section-title">最近远程会话</h2>
-                            <span class="card-sub">最近 8 条</span>
+                                    <div class="row-meta">@Fmt(RemoteSessionDuration(s))</div>
+                                </div>
+                            }
                         </div>
-                        @if (!_remoteSessions.Any())
-                        {
-                            <div class="empty-state">暂无远程会话记录</div>
-                        }
-                        else
-                        {
-                            <div class="data-list">
-                                @foreach (var s in _remoteSessions.Take(8))
-                                {
-                                    <div class="data-row">
-                                        <div class="row-main">
-                                            <div class="avatar">@GetInitial(s.OperatorName ?? "?")</div>
-                                            <div>
-                                                <div class="row-title">
-                                                    @s.RemoteType
-                                                    @if (IsActiveSession(s))
-                                                    { <span class="badge badge-danger" style="margin-left:6px">活跃</span> }
-                                                </div>
-                                                <div class="row-subtitle">
-                                                    操作人: @(s.OperatorName ?? "未登记") · @s.StartTime
-                                                    @if (s.EndTime != null) { <span> → @s.EndTime</span> }
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div class="row-meta">@Services.TimerService.FormatDuration(RemoteSessionDuration(s))</div>
-                                    </div>
-                                }
-                            </div>
-                        }
-                    </div>
+                    }
                 </div>
-
-                <div class="stack">
-                    <div class="card">
-                        <div class="section-title">本机计时</div>
-                        @if (!TimerService.IsRunning)
-                        {
-                            <div class="timer-big">00:00:00</div>
-                            <div class="quick-timer-row">
-                                <input class="input quick-timer-input" @bind="_startName" @bind:event="oninput"
-                                       @onkeydown="HandleStartKeyDown" placeholder="输入姓名快速开始" />
-                                <button class="btn btn-primary btn-sm quick-timer-button" @onclick="StartTimer"
-                                        disabled="@string.IsNullOrWhiteSpace(_startName)">开始</button>
-                            </div>
-                        }
-                        else
-                        {
-                            <div class="timer-big">@_status.LocalUse.ElapsedFormatted</div>
-                            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-                                <span style="font-size:13px;color:var(--text-secondary);margin-right:auto">@(_status.LocalUse.CurrentUser ?? "")</span>
-                                <button class="btn btn-danger btn-sm" @onclick="StopTimer">停止</button>
-                            </div>
-                        }
-                        @if (_startMsg != null)
-                        { <div class="message">@_startMsg</div> }
-                        <div class="note" style="font-size:11px;color:var(--text-muted);margin-top:8px">本机使用记录独立于远程占用</div>
-                    </div>
-
-                    <div class="card">
-                        <div class="card-head">
-                            <h2 class="section-title">今日活动</h2>
-                            <span class="card-sub">@_status.TodayRecords.Count 条</span>
-                        </div>
-                        @if (!_status.TodayRecords.Any())
-                        { <div class="empty-state">今日暂无使用记录</div> }
-                        else
-                        {
-                            <div class="data-list">
-                                @foreach (var r in _status.TodayRecords.Take(5))
-                                {
-                                    <div class="data-row">
-                                        <div class="row-main">
-                                            <div class="avatar">@GetInitial(r.UserName)</div>
-                                            <div>
-                                                <div class="row-title">@r.UserName</div>
-                                                <div class="row-subtitle">@GetTimeRange(r.StartTime, r.EndTime)</div>
-                                            </div>
-                                        </div>
-                                        <div class="row-meta">@Services.TimerService.FormatDuration(r.DurationSeconds)</div>
-                                    </div>
-                                }
-                            </div>
-                        }
-                    </div>
-
-                    <div class="card">
-                        <div class="card-head">
-                            <h2 class="section-title">今日预约</h2>
-                        </div>
-                        @if (!_status.TodayReservations.Any())
-                        {
-                            <div class="empty-state" style="min-height:90px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px">
-                                <span style="font-size:22px;opacity:.4">&#9635;</span>
-                                <span>今日暂无预约</span>
-                            </div>
-                        }
-                        else
-                        {
-                            <div class="data-list">
-                                @foreach (var r in _status.TodayReservations.Take(5))
-                                {
-                                    <div class="data-row">
-                                        <div class="row-main">
-                                            <div class="avatar">@GetInitial(r.UserName)</div>
-                                            <span class="row-title">@r.UserName</span>
-                                        </div>
-                                        <span class="badge badge-warning">@($"{r.StartHour:D2}:00 - {r.EndHour:D2}:00")</span>
-                                    </div>
-                                }
-                            </div>
-                        }
-                    </div>
+            }
+        </div>
+    }
+    @if (_editingProcess is { } editProc)
+    {
+        var editName = editProc.ScriptName ?? (editProc.ModuleName is { } mod ? $"-m {mod}" : editProc.Name);
+        <div class="desk-modal-mask" @onclick="CancelProcessOwner" @onkeydown="OnOwnerModalKey">
+            <section class="desk-modal" role="dialog" aria-modal="true" aria-labelledby="owner-modal-title" tabindex="-1" @onclick:stopPropagation>
+                <div class="desk-modal-head">
+                    <h2 id="owner-modal-title">@(editProc.OwnerStatus == "confirmed" ? "修改进程归属" : "确认进程归属")</h2>
+                    <button type="button" class="desk-icon" aria-label="关闭" @onclick="CancelProcessOwner">×</button>
                 </div>
+                <dl>
+                    <dt>进程</dt><dd>@editName</dd>
+                    @if (!string.IsNullOrWhiteSpace(editProc.Project))
+                    {
+                        <dt>项目</dt><dd>@editProc.Project</dd>
+                    }
+                    <dt>启动时间</dt><dd>@(string.IsNullOrWhiteSpace(editProc.StartTime) ? "—" : editProc.StartTime)</dd>
+                </dl>
+                <form @onsubmit="() => SaveProcessOwner(editProc, false)" @onsubmit:preventDefault>
+                    @if (!UnlockSession.IsUnlocked(AppSettings))
+                    {
+                        <label class="field">
+                            <span class="field-label">管理员密码</span>
+                            <input class="input" type="password" autocomplete="current-password" placeholder="输入管理员密码以验证" @bind="_processOwnerPassword" @bind:event="oninput" />
+                        </label>
+                    }
+                    <div class="field">
+                        <span class="field-label">使用人</span>
+                        <MemberPicker Names="AppSettings.MemberRoster.OrderBy(n => n, StringComparer.CurrentCulture)" @bind-Value="_processOwnerInput" Placeholder="请选择成员" Disabled="@(AppSettings.MemberRoster.Length == 0)" />
+                    </div>
+                    @if (AppSettings.MemberRoster.Length == 0)
+                    {
+                        <p>请先在「成员与设备」页添加成员。</p>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(_processOwnerError))
+                    {
+                        <div class="inline-feedback is-err" role="alert">@_processOwnerError</div>
+                    }
+                    <div class="desk-modal-foot">
+                        @if (editProc.OwnerStatus == "confirmed")
+                        {
+                            <button type="button" class="btn btn-ghost-danger btn-sm lead" @onclick="() => SaveProcessOwner(editProc, true)">清除归属</button>
+                        }
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="CancelProcessOwner">取消</button>
+                        <button type="submit" class="btn btn-primary btn-sm" disabled="@(AppSettings.FindRosterMember(_processOwnerInput) == null)">保存</button>
+                    </div>
+                </form>
             </section>
         </div>
     }
@@ -284,115 +434,323 @@
 
 @code {
     private AppStatus? _status;
-    private string _startName = "";
-    private string? _startMsg;
-    private string _operatorInput = "";
-    private string? _operatorMsg;
-    private bool _showOperatorModify;
     private List<Monitor.App.Models.RemoteSession> _remoteSessions = new();
     private TunnelStatus _tunnelState = new();
-    private System.Threading.Timer? _timer;
+    private Ui.ConsoleRefreshTimer? _timer;
+    private long _lastResizeTickMs;
+    private string _sessionTab = "recent";
+    private bool CanRelease => _search.Length == 0 && !_pendingOnly && !_showSession && !_showRemote
+        && _expanded == null && _editingOwner == null && _groupMode == "none" && _sessionTab == "recent"
+        && _sort == "启动时间" && !_descending;
 
     protected override void OnInitialized()
     {
+        UnlockSession.Changed += OnUnlockChanged;
         _status = StatusService.GetFullStatus();
-        _remoteSessions = RemoteSessionRepo.GetRecentRemoteSessions(20);
         _tunnelState = TunnelService.GetStatus();
-        _timer = new System.Threading.Timer(_ =>
-        {
-            InvokeAsync(() =>
-            {
-                _status = StatusService.GetFullStatus();
-                _remoteSessions = RemoteSessionRepo.GetRecentRemoteSessions(20);
-                _tunnelState = TunnelService.GetStatus();
-                StateHasChanged();
-            });
-        }, null, 1000, 1000);
+        _timer = new Ui.ConsoleRefreshTimer(3, () => InvokeAsync(RefreshDashboard));
     }
 
-    private static (string Label, string Tip) GetRemoteDisplay(string cs, RemoteControlInfo rc, ComputeInfo comp)
+    private void RefreshDashboard()
     {
+        if (Monitor.App.App.IsUserResizing)
+        {
+            var now = Environment.TickCount64;
+            if (now - _lastResizeTickMs < 6000) return;
+            _lastResizeTickMs = now;
+        }
+        _status = StatusService.GetFullStatus();
+        if (_editingOwner != null)
+        {
+            var live = _status.Compute.Processes.FirstOrDefault(IsEditingOwner);
+            if (live == null) CancelProcessOwner();
+            else _editingProcess = live;
+        }
+        if (_showRemote) _remoteSessions = RemoteSessionRepo.GetRecentRemoteSessions(20);
+        _tunnelState = TunnelService.GetStatus();
+        StateHasChanged();
+    }
+
+    private void OnUnlockChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private static (string Label, string Tip, string Kind) GetRemoteDisplay(string cs, RemoteControlInfo rc, ComputeInfo comp)
+    {
+        var connection = ConnectionState.Evaluate(rc.Status, rc.IsRemote, comp.Status, comp.IsBusy, cs == "in_use");
+        if (connection == "remote_and_compute")
+            return (rc.Conflict ? "控制冲突 · 有计算任务" : "远程占用 · 有计算任务",
+                "连接前请先沟通，保留计算任务", "state-remote");
+        if (connection == "compute")
+            return ("正在计算", "请勿关机或中断计算进程", "state-computing");
+        if (rc.Status == "stale" || (comp.Status == "stale" && connection != "remote"))
+            return ("状态待确认", "监测数据已过期，请先确认再连接", "state-unknown");
         if (rc.Status == "error")
-            return ("检测异常", rc.ErrorMessage ?? "检测服务异常，请联系管理员");
-        if (comp.IsBusy)
-            return ("正在计算", "有计算任务在运行，请勿关机或关闭程序");
+            return ("检测异常", rc.ErrorMessage ?? "检测服务异常，请联系管理员", "state-remote");
         if (rc.Status == "disabled")
-            return ("检测已关闭", "远程检测已在设置中关闭，无法判断占用");
-        if (rc.Status is "initializing" or "unknown")
-            return ("疑似占用 · 检测中", "远程检测尚未就绪，暂按占用处理，请先确认");
-        if (rc.IsRemote)
+            return ("检测已关闭", "远程检测已在设置中关闭，无法判断占用", "state-unknown");
+        if (rc.Status == "initializing")
+            return ("正在检测", "远程检测刚刚启动，还没有第一次结果；稍等几秒即可", "state-remote");
+        if (rc.Status == "unknown")
+            return ("状态无法确认", rc.Message ?? "部分远控探针不可用，当前无法确认是否空闲", "state-remote");
+        if (connection == "remote")
         {
             var tip = rc.Conflict
                 ? $"检测到 {rc.ActiveToolCount} 个远程工具同时在线，可能多人同时控制，请先协调再连接"
-                : (string.IsNullOrEmpty(rc.OperatorName) ? "有人正在远程使用且未登记操作人，请先确认" : "请勿重复连接，避免控制冲突");
-            return ("疑似远程占用", tip);
+                : (string.IsNullOrEmpty(rc.OperatorName) ? "有人正在远程使用，请先协调" : "请勿重复连接，避免控制冲突");
+            return (string.IsNullOrWhiteSpace(rc.OperatorName) ? "正在被控" : "远程占用", tip, "state-remote");
         }
-        if (cs == "in_use")
-            return ("本机使用中", "当前有本机使用记录，连接前请确认不会打断他人");
-        return ("可连接", "当前未检测到远程占用，也没有正在运行的计算任务");
+        if (connection == "local")
+            return ("本机使用中", "当前有本机使用记录，连接前请确认不会打断他人", "state-inuse");
+
+        return comp.Status switch
+        {
+            "idle" when connection == "ready" => ("空闲，可连接", "当前无远控或计算任务", "state-idle"),
+            "disabled" => ("计算监测已关闭", "暂无法确认是否有计算任务，连接前请先确认", "state-unknown"),
+            "error" => ("计算监测异常", "暂无法确认是否有计算任务，请联系管理员", "state-remote"),
+            _ => ("正在检测计算任务", "等待首次采样完成后再确认能否连接", "state-unknown")
+        };
     }
 
-    private static string GetHeroState(string cs, RemoteControlInfo rc, ComputeInfo comp)
+    private readonly HashSet<string> _collapsed = new();
+    private string _search = "";
+    private bool _pendingOnly, _showSession, _showRemote, _descending;
+    private string _sort = "启动时间";
+    private static readonly string[] SortFields = ["启动时间", "已运行", "CPU", "内存"];
+    private (int Pid, long? Start)? _expanded;
+
+    private void ToggleProcess(JobProcessInfo p)
     {
-        if (rc.Status == "error") return "state-remote";
-        if (comp.IsBusy) return "state-computing";
-        if (rc.Status == "disabled") return "state-unknown";
-        if (rc.Status is "initializing" or "unknown") return "state-remote";
-        if (rc.IsRemote) return "state-remote";
-        if (cs == "in_use") return "state-inuse";
-        return "state-idle";
+        CancelProcessOwner();
+        _expanded = _expanded == (p.Pid, p.StartTimeUtcTicks) ? null : (p.Pid, p.StartTimeUtcTicks);
     }
 
-    private static (string Value, string Note, string BarClass, double Pct) GetOccupied(RemoteControlInfo rc, ComputeInfo comp)
+    private void Sort(string field)
     {
-        if (rc.IsRemote)
-            return (rc.Conflict ? "冲突" : "远程", rc.RemoteType ?? "远程占用", "crit", 100);
-        if (comp.IsBusy)
-            return ("计算中", $"{comp.ProcessCount} 个任务运行", "warn", Math.Clamp(comp.CpuUsagePercent, 0, 100));
-        return ("空闲", "当前无人占用", "", 0);
+        _descending = _sort != field || !_descending;
+        _sort = field;
+    }
+
+    private IReadOnlyList<JobProcessInfo> VisibleProcesses(IReadOnlyList<JobProcessInfo> processes)
+    {
+        var term = _search.Trim();
+        bool Match(string? s) => s?.Contains(term, StringComparison.CurrentCultureIgnoreCase) == true;
+        return processes.Where(p => (!_pendingOnly || p.OwnerStatus != "confirmed") &&
+            (term.Length == 0 || Match(p.ScriptName) || Match(p.Project) || Match(p.ModuleName) || Match(p.Name)
+             || Match(TaskView.IdeText(p.Editor)) || Match($"PID {p.Pid}") || Match(OwnerText(p)))).ToList();
+    }
+
+    private string _groupMode = "none";
+    private (int Pid, long Start)? _editingOwner;
+    private JobProcessInfo? _editingProcess;
+    private string _processOwnerInput = "";
+    private string _processOwnerPassword = "";
+    private string? _processOwnerError;
+    private string? _quickOwnerError;
+
+    private sealed record ProcessSection(string Key, string? Title, List<JobProcessInfo> Processes);
+
+    private IEnumerable<ProcessSection> BuildProcessSections(IReadOnlyList<JobProcessInfo> processes)
+    {
+        double SortValue(JobProcessInfo item) => _sort switch
+        {
+            "CPU" => item.CpuPercent,
+            "内存" => item.WorkingSetMb,
+            "已运行" => item.ElapsedSeconds,
+            _ => item.StartTimeUtcTicks ?? long.MaxValue
+        };
+        var ordered = (_descending ? processes.OrderByDescending(SortValue) : processes.OrderBy(SortValue)).ThenBy(p => p.Pid);
+        return _groupMode switch
+        {
+            "owner" => ordered.GroupBy(p => (p.OwnerStatus, p.OwnerName))
+                .OrderBy(g => g.Key.OwnerStatus switch { "confirmed" => 0, "candidate" => 1, _ => 2 })
+                .ThenBy(g => g.Key.OwnerName, StringComparer.CurrentCulture)
+                .Select(g => new ProcessSection(
+                    System.Text.Json.JsonSerializer.Serialize(new[] { g.Key.OwnerStatus, g.Key.OwnerName }),
+                    OwnerText(g.First()), g.ToList())),
+            "status" => ordered.GroupBy(p => p.CpuPercent > 0)
+                .OrderByDescending(g => g.Key)
+                .Select(g => new ProcessSection(g.Key ? "active" : "quiet",
+                    g.Key ? "有 CPU 活动" : "暂未见 CPU 活动", g.ToList())),
+            _ => [new ProcessSection("all", null, ordered.ToList())]
+        };
+    }
+
+    private void ToggleSection(string key)
+    {
+        if (!_collapsed.Add(key)) _collapsed.Remove(key);
+        else CancelProcessOwner();
+    }
+
+    private void SetGroupMode(string mode)
+    {
+        if (_groupMode == mode) return;
+        CancelProcessOwner();
+        _groupMode = mode;
+        _collapsed.Clear();
+    }
+
+    private static string OwnerText(JobProcessInfo p) => p.OwnerStatus switch
+    {
+        "confirmed" when !string.IsNullOrWhiteSpace(p.OwnerName) => p.OwnerName,
+        "candidate" when !string.IsNullOrWhiteSpace(p.OwnerName) => p.OwnerName + "（候选）",
+        _ => "待确认"
+    };
+
+    private bool IsEditingOwner(JobProcessInfo p) => p.StartTimeUtcTicks.HasValue
+        && _editingOwner == (p.Pid, p.StartTimeUtcTicks.Value);
+
+    private void EditProcessOwner(JobProcessInfo p)
+    {
+        if (!p.StartTimeUtcTicks.HasValue) return;
+        _editingOwner = (p.Pid, p.StartTimeUtcTicks.Value);
+        _editingProcess = p;
+        _processOwnerInput = AppSettings.FindRosterMember(p.OwnerName) ?? "";
+        _processOwnerPassword = "";
+        _processOwnerError = null;
+        _quickOwnerError = null;
+    }
+
+    private void CancelProcessOwner() { _editingOwner = null; _editingProcess = null; _processOwnerError = null; _processOwnerPassword = ""; }
+
+    private void OnOwnerModalKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") CancelProcessOwner();
+    }
+
+    private void QuickSetProcessOwner(JobProcessInfo p, string member)
+    {
+        if (!p.StartTimeUtcTicks.HasValue) return;
+        _quickOwnerError = null;
+        if (!UnlockSession.IsUnlocked(AppSettings))
+        {
+            EditProcessOwner(p);
+            _processOwnerInput = member;
+            return;
+        }
+        try
+        {
+            var clear = string.IsNullOrWhiteSpace(member);
+            if (!ComputeMonitorService.TrySetProcessOwner(p.Pid, p.StartTimeUtcTicks.Value,
+                clear ? null : member, out var error))
+            {
+                _quickOwnerError = error;
+                return;
+            }
+            _status = StatusService.GetFullStatus();
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Error(ex, "快速保存计算进程归属失败");
+            _quickOwnerError = "保存失败，请查看日志后重试";
+        }
+    }
+
+    private void SaveProcessOwner(JobProcessInfo p, bool clear)
+    {
+        if (!p.StartTimeUtcTicks.HasValue || !IsEditingOwner(p)) return;
+        if (!UnlockSession.IsUnlocked(AppSettings))
+        {
+            var password = _processOwnerPassword;
+            _processOwnerPassword = "";
+            if (!PasswordManager.IsPasswordSet(AppSettings)
+                || !PasswordManager.CheckAdminPassword(AppSettings, password))
+            {
+                _processOwnerError = "请输入正确的管理员密码。";
+                return;
+            }
+            UnlockSession.Unlock(AppSettings);
+        }
+        try
+        {
+            if (!ComputeMonitorService.TrySetProcessOwner(p.Pid, p.StartTimeUtcTicks.Value,
+                clear ? null : _processOwnerInput, out var error)) { _processOwnerError = error; return; }
+            _editingOwner = null;
+            _editingProcess = null;
+            _processOwnerError = null;
+            _status = StatusService.GetFullStatus();
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Error(ex, "保存计算进程归属失败");
+            _processOwnerError = "保存失败，请查看日志后重试";
+        }
     }
 
     private static string ToolText(RemoteControlInfo rc)
-        => rc.IsRemote
-            ? (rc.RemoteType ?? "—")
-            : (rc.RunningTools is { Count: > 0 } ? string.Join("、", rc.RunningTools) + "（后台）" : "—");
+    {
+        if (!rc.IsRemote)
+            return rc.RunningTools is { Count: > 0 } ? string.Join("、", rc.RunningTools) + "（后台）" : "—";
+        var dev = DeviceText(rc);
+        var ip = rc.PeerIp;
+        return (rc.RemoteType ?? "—")
+               + (string.IsNullOrEmpty(dev) ? "" : " · " + dev)
+               + (string.IsNullOrEmpty(ip) ? "" : " · " + ip);
+    }
+
+    private static string ToolName(RemoteControlInfo rc)
+    {
+        if (rc.IsRemote) return rc.RemoteType ?? "—";
+        return rc.RunningTools is { Count: > 0 } ? string.Join("、", rc.RunningTools) + "（后台）" : "—";
+    }
+
+    private static string DeviceText(RemoteControlInfo rc)
+        => string.IsNullOrEmpty(rc.PeerDeviceName) ? DeviceSuffix(rc.PeerDeviceId) : rc.PeerDeviceName;
+
+    private static string DeviceSuffix(string? id) =>
+        string.IsNullOrEmpty(id) || id.StartsWith("name:", StringComparison.OrdinalIgnoreCase)
+            ? "" : id.Length <= 4 ? "已隐藏" : "…" + id[^Math.Min(4, id.Length / 2)..];
+
+    private static string OperatorText(RemoteControlInfo rc, bool isRemote)
+    {
+        if (!isRemote) return "—";
+        if (rc.IdentityPending && string.IsNullOrWhiteSpace(rc.OperatorName)) return "正在识别中";
+        if (string.IsNullOrWhiteSpace(rc.OperatorName)) return rc.HasConfirmedDevice ? "设备未绑定" : "使用人未识别";
+        var name = rc.OperatorName;
+        if (rc.OperatorSource == "auto") name += TaskView.PeerConfidenceTag(rc.PeerConfidence);
+        return name;
+    }
+
+    private static (string Date, string Clock) SplitStamp(string? stamp)
+    {
+        if (string.IsNullOrWhiteSpace(stamp)) return ("", "");
+        var idx = stamp.IndexOf(' ');
+        return idx > 0 ? (stamp[..idx], stamp[(idx + 1)..]) : (stamp, "");
+    }
+
+
+
+
+
+    private static string StartClock(string? stamp) => SplitStamp(stamp).Clock is { Length: > 0 } c ? c : stamp ?? "—";
+
+    private static string StartDate(string? stamp) => SplitStamp(stamp).Date;
 
     private static string GetHostText(string url)
         => Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : url;
 
-    private static string ShortTunnelError(string error)
+
+    private static string FmtMem(double mb)
+        => mb >= 1024 ? $"{mb / 1024.0:F1} GB" : $"{Math.Max(0, mb):F0} MB";
+
+    private static string Fmt(int seconds)
     {
-        if (string.IsNullOrWhiteSpace(error)) return "检查设置页";
-        return error.Contains("cloudflared", StringComparison.OrdinalIgnoreCase)
-            ? "检查 cloudflared"
-            : "检查设置页";
+        var v = Math.Max(0, seconds);
+        var h = v / 3600; var m = (v % 3600) / 60; var s = v % 60;
+        return $"{h:D2}:{m:D2}:{s:D2}";
     }
 
-    private void StartTimer()
-    {
-        if (TimerService.StartTimer(_startName))
-        { _startMsg = "计时已开始"; _startName = ""; _status = StatusService.GetFullStatus(); }
-        else { _startMsg = "请输入姓名"; }
-    }
-    private void HandleStartKeyDown(KeyboardEventArgs args)
-    { if (args.Key == "Enter") StartTimer(); }
-    private void StopTimer()
-    { TimerService.StopTimer(); _startMsg = "计时已停止"; _status = StatusService.GetFullStatus(); }
-    private void RegisterOperator()
-    {
-        if (string.IsNullOrWhiteSpace(_operatorInput)) return;
-        if (RemoteMonitorService.TrySetOperatorName(_operatorInput.Trim(), out var error))
-        { _operatorMsg = "操作人已登记"; _operatorInput = ""; _showOperatorModify = false; _status = StatusService.GetFullStatus(); }
-        else { _operatorMsg = error; }
-    }
-    private void ShowModifyOperator()
-    { _showOperatorModify = true; _operatorInput = _status?.RemoteControl.OperatorName ?? ""; }
-    private void CancelModifyOperator()
-    { _showOperatorModify = false; _operatorInput = ""; _operatorMsg = ""; }
-    private static bool IsActiveSession(Monitor.App.Models.RemoteSession s) => s.IsActive || string.IsNullOrEmpty(s.EndTime);
-    private static int RemoteSessionDuration(Monitor.App.Models.RemoteSession s)
-    { if (IsActiveSession(s) && DateTime.TryParse(s.StartTime, out var start)) return (int)(DateTime.Now - start).TotalSeconds; return s.DurationSeconds; }
+    private static bool IsToday(string start)
+        => DateTime.TryParse(start, out var d) && d.Date == DateTime.Today;
+    private static bool IsActiveSession(RemoteSession session) => session.IsActive || string.IsNullOrEmpty(session.EndTime);
+
+    private static int RemoteSessionDuration(RemoteSession session)
+        => IsActiveSession(session) && DateTime.TryParse(session.StartTime, out var start)
+            ? (int)(DateTime.Now - start).TotalSeconds : session.DurationSeconds;
+
     private static string GetInitial(string value) => string.IsNullOrWhiteSpace(value) ? "?" : value.Trim()[0].ToString();
-    private static string GetTimeRange(string start, string end) => $"{(start.Length >= 16 ? start.Substring(11, 5) : start)} - {(end.Length >= 16 ? end.Substring(11, 5) : end)}";
-    public void Dispose() => _timer?.Dispose();
+
+    public void Dispose()
+    {
+        UnlockSession.Changed -= OnUnlockChanged;
+        _timer?.Dispose();
+    }
 }

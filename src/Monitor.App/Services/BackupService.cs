@@ -1,6 +1,8 @@
 using System.IO.Compression;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Monitor.App.Infrastructure.Config;
+using Monitor.App.Infrastructure.Database;
 using Serilog;
 
 namespace Monitor.App.Services;
@@ -11,132 +13,251 @@ public class BackupService
     private readonly string _backupDir;
     private readonly string _dbPath;
     private readonly string _configPath;
+    private readonly TimeProvider _clock;
+    private readonly object _backupLock = new();
 
-    public BackupService(AppSettings settings, string dbPath, string configPath)
+    public BackupService(AppSettings settings, string dbPath, string configPath, TimeProvider? clock = null)
     {
         _settings = settings;
         _dbPath = dbPath;
         _configPath = configPath;
-        _backupDir = settings.BackupPath;
-        if (!Path.IsPathRooted(_backupDir))
-            _backupDir = Path.Combine(AppPaths.DataDirectory, _backupDir);
+        _clock = clock ?? TimeProvider.System;
+        _backupDir = Path.GetFullPath(settings.BackupPath, Path.GetDirectoryName(Path.GetFullPath(configPath))!);
         Directory.CreateDirectory(_backupDir);
     }
 
     public string CreateBackup(bool manual = false)
     {
-        var prefix = manual ? "manual_backup" : "auto_backup";
-        var timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-        var fileName = $"{prefix}_{timestamp}.zip";
-        var filePath = Path.Combine(_backupDir, fileName);
-        var tempDir = Path.Combine(Path.GetTempPath(), $"monitor_backup_{Guid.NewGuid():N}");
+        lock (_backupLock)
+            return CreateBackupCore(manual, _clock.GetLocalNow().DateTime);
+    }
 
+    internal static string? CreateUpgradeBackup(string databasePath, string configPath)
+    {
+        if (!File.Exists(databasePath) && !File.Exists(configPath)) return null;
+        // 读旧配置只为定位备份，不执行任何凭据或配置迁移。
+        var settings = File.Exists(configPath)
+            ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(configPath))
+                ?? throw new InvalidDataException("备份前无法读取 Sentinel 配置。")
+            : new AppSettings();
+        return new BackupService(settings, databasePath, configPath)
+            .CreateBackupCore(manual: true, DateTime.Now, forUpgrade: true);
+    }
+
+    private string CreateBackupCore(bool manual, DateTime now, bool forUpgrade = false)
+    {
+        var prefix = forUpgrade ? "manual_backup_upgrade" : manual ? "manual_backup" : "auto_backup";
+        var filePath = Path.Combine(_backupDir, $"{prefix}_{now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.zip");
+        var temporaryArchive = filePath + ".tmp";
+        var temp = Directory.CreateTempSubdirectory("sentinel-backup-");
         try
         {
-            Directory.CreateDirectory(tempDir);
-
-            // Use SQLite online backup API — safe while DB is in use
-            if (File.Exists(_dbPath))
+            var database = Path.Combine(temp.FullName, Path.GetFileName(_dbPath));
+            if (forUpgrade && !File.Exists(_dbPath))
             {
-                var tempDb = Path.Combine(tempDir, Path.GetFileName(_dbPath));
-                BackupDatabase(_dbPath, tempDb);
+                SchemaInitializer.Initialize(new DbConnectionFactory(database));
+                using var empty = new SqliteConnection($"Data Source={database}");
+                SqliteConnection.ClearPool(empty);
             }
-
-            // Copy config alongside
+            else
+            {
+                BackupDatabase(_dbPath, database);
+            }
+            if (forUpgrade) ValidateDatabase(database);
+            var config = Path.Combine(temp.FullName, Path.GetFileName(_configPath));
             if (File.Exists(_configPath))
             {
-                var tempConfig = Path.Combine(tempDir, Path.GetFileName(_configPath));
-                File.Copy(_configPath, tempConfig, overwrite: true);
+                File.Copy(_configPath, config);
+                ValidateConfig(config);
             }
 
-            // Verify we have files to back up
-            var files = Directory.GetFiles(tempDir);
-            if (files.Length == 0)
+            using (var archive = ZipFile.Open(temporaryArchive, ZipArchiveMode.Create))
             {
-                Directory.Delete(tempDir, recursive: true);
-                throw new InvalidOperationException("no files to backup");
+                archive.CreateEntryFromFile(database, Path.GetFileName(database), CompressionLevel.Optimal);
+                if (File.Exists(config))
+                    archive.CreateEntryFromFile(config, Path.GetFileName(config), CompressionLevel.Optimal);
             }
-
-            // Create zip from temp files
-            if (File.Exists(filePath)) File.Delete(filePath);
-            ZipFile.CreateFromDirectory(tempDir, filePath, CompressionLevel.Optimal, includeBaseDirectory: false);
-
-            if (!manual)
-                CleanupOldBackups();
-
-            Log.Information("Backup created: {Path} ({Size} bytes)", filePath, new FileInfo(filePath).Length);
-            return filePath;
-        }
-        catch (Exception ex)
-        {
-            // Clean up on failure — no empty zip
-            if (File.Exists(filePath))
-            {
-                try { File.Delete(filePath); } catch { }
-            }
-            Log.Error(ex, "Backup failed");
-            throw;
+            File.Move(temporaryArchive, filePath);
         }
         finally
         {
-            if (Directory.Exists(tempDir))
-            {
-                try { Directory.Delete(tempDir, recursive: true); } catch { }
-            }
+            File.Delete(temporaryArchive);
+            temp.Delete(recursive: true);
         }
+
+        Log.Information("Backup created: {Path}", filePath);
+        return filePath;
     }
 
-    private static void BackupDatabase(string sourcePath, string destPath)
+    private static SqliteConnection OpenDatabase(string path, SqliteOpenMode mode)
     {
-        using var source = new SqliteConnection($"Data Source={sourcePath}");
-        source.Open();
-        using (var dest = new SqliteConnection($"Data Source={destPath}"))
+        return new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            dest.Open();
-            source.BackupDatabase(dest);
-            dest.Close();
-        }
-        SqliteConnection.ClearAllPools();
+            DataSource = path,
+            Mode = mode,
+            Pooling = false
+        }.ToString());
+    }
+
+    private static void BackupDatabase(string sourcePath, string destinationPath)
+    {
+        using var source = OpenDatabase(sourcePath, SqliteOpenMode.ReadOnly);
+        using var destination = OpenDatabase(destinationPath, SqliteOpenMode.ReadWriteCreate);
+        source.Open();
+        destination.Open();
+        source.BackupDatabase(destination);
     }
 
     public List<BackupEntry> GetBackupList()
     {
-        var entries = new List<BackupEntry>();
-        var dir = new DirectoryInfo(_backupDir);
-        foreach (var file in dir.GetFiles("*.zip").OrderByDescending(f => f.CreationTime))
-        {
-            entries.Add(new BackupEntry
+        return new DirectoryInfo(_backupDir).GetFiles("*.zip")
+            .Where(file => file.Name.StartsWith("auto_backup_", StringComparison.Ordinal)
+                || file.Name.StartsWith("manual_backup_", StringComparison.Ordinal))
+            .OrderByDescending(file => file.LastWriteTimeUtc)
+            .Select(file => new BackupEntry
             {
                 Name = file.Name,
                 Path = file.FullName,
                 Size = file.Length,
-                Created = file.CreationTime.ToString("yyyy-MM-dd HH:mm:ss"),
-                IsManual = file.Name.StartsWith("manual_")
+                Created = file.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss"),
+                IsManual = file.Name.StartsWith("manual_", StringComparison.Ordinal)
+            }).ToList();
+    }
+
+    internal void AutoBackupIfNeeded()
+    {
+        lock (_backupLock)
+        {
+            if (!_settings.AutoBackup) return;
+            var now = _clock.GetLocalNow().DateTime;
+            if (!Directory.EnumerateFiles(_backupDir, $"auto_backup_{now:yyyyMMdd}_*.zip").Any())
+                CreateBackupCore(manual: false, now);
+
+            var cutoff = now.AddDays(-_settings.BackupRetentionDays);
+            foreach (var file in Directory.EnumerateFiles(_backupDir, "auto_backup_*.zip"))
+            {
+                if (File.GetLastWriteTime(file) < cutoff)
+                    File.Delete(file);
+            }
+        }
+    }
+
+    public async Task RunAutomaticBackupsAsync(CancellationToken cancellation, TimeSpan? checkInterval = null)
+    {
+        using var timer = new PeriodicTimer(checkInterval ?? TimeSpan.FromMinutes(15), _clock);
+        try
+        {
+            while (!cancellation.IsCancellationRequested)
+            {
+                try { AutoBackupIfNeeded(); }
+                catch (Exception ex) { Log.Warning(ex, "Automatic backup or retention cleanup failed"); }
+
+                if (!await timer.WaitForNextTickAsync(cancellation).ConfigureAwait(false)) break;
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+    }
+
+    public async Task RestoreAsync(string backupName, Func<Task> stopServices)
+    {
+        var selected = GetBackupList().Find(entry => entry.Name == backupName)
+            ?? throw new InvalidOperationException("找不到选中的备份文件。");
+        var temp = Directory.CreateTempSubdirectory("sentinel-restore-");
+        var stagedDb = Path.Combine(temp.FullName, "restore.db");
+        var stagedConfig = Path.Combine(temp.FullName, "restore.json");
+        try
+        {
+            await Task.Run(() =>
+            {
+                using var archive = ZipFile.OpenRead(selected.Path);
+                var database = archive.GetEntry(Path.GetFileName(_dbPath))
+                    ?? throw new InvalidDataException("备份中没有 Sentinel 数据库。");
+                database.ExtractToFile(stagedDb);
+                ValidateDatabase(stagedDb);
+                if (archive.GetEntry(Path.GetFileName(_configPath)) is { } config)
+                {
+                    config.ExtractToFile(stagedConfig);
+                    ValidateConfig(stagedConfig);
+                }
+            });
+
+            await stopServices();
+            await Task.Run(() =>
+            {
+                var safetyBackup = CreateBackup(manual: true);
+                var originalConfig = Path.Combine(temp.FullName, "original.json");
+                bool restoreConfig = File.Exists(stagedConfig);
+                if (restoreConfig)
+                {
+                    if (File.Exists(_configPath))
+                        File.Copy(_configPath, originalConfig);
+                    ReplaceConfig(stagedConfig);
+                }
+
+                try
+                {
+                    SqliteConnection.ClearAllPools();
+                    BackupDatabase(stagedDb, _dbPath);
+                }
+                catch (Exception backupFailure)
+                {
+                    try
+                    {
+                        if (restoreConfig)
+                        {
+                            if (File.Exists(originalConfig)) ReplaceConfig(originalConfig);
+                            else File.Delete(_configPath);
+                        }
+                    }
+                    catch (Exception rollbackFailure)
+                    {
+                        throw new AggregateException($"恢复和配置回滚失败。恢复前备份位于 {safetyBackup}", backupFailure, rollbackFailure);
+                    }
+                    throw;
+                }
+                Log.Information("Restored backup {Backup}; previous state saved as {SafetyBackup}", selected.Path, safetyBackup);
             });
         }
-        return entries;
-    }
-
-    public bool ShouldAutoBackup()
-    {
-        if (!_settings.AutoBackup) return false;
-        var todayPrefix = $"auto_backup_{DateTime.Now:yyyyMMdd}";
-        return !Directory.GetFiles(_backupDir, $"{todayPrefix}*").Any();
-    }
-
-    public void AutoBackupIfNeeded()
-    {
-        if (ShouldAutoBackup())
-            CreateBackup(manual: false);
-    }
-
-    private void CleanupOldBackups()
-    {
-        var cutoff = DateTime.Now.AddDays(-_settings.BackupRetentionDays);
-        foreach (var file in Directory.GetFiles(_backupDir, "auto_backup_*.zip"))
+        finally
         {
-            if (File.GetLastWriteTime(file) < cutoff)
-                File.Delete(file);
+            temp.Delete(recursive: true);
+        }
+    }
+
+    private static void ValidateConfig(string path)
+    {
+        using var config = File.OpenRead(path);
+        if (JsonSerializer.Deserialize<AppSettings>(config) == null)
+            throw new InvalidDataException("备份中包含无效的 Sentinel 配置。");
+    }
+
+    private static void ValidateDatabase(string path)
+    {
+        using var database = OpenDatabase(path, SqliteOpenMode.ReadOnly);
+        database.Open();
+        using var check = database.CreateCommand();
+        check.CommandText = "PRAGMA quick_check;";
+        if (!Equals(check.ExecuteScalar(), "ok"))
+            throw new InvalidDataException("备份中的数据库已损坏。");
+        check.CommandText = """
+            SELECT COUNT(*) FROM sqlite_master
+            WHERE type = 'table' AND name IN ('remote_sessions', 'compute_sessions')
+            """;
+        if (!Equals(check.ExecuteScalar(), 2L))
+            throw new InvalidDataException("备份中的数据库不属于 Sentinel。");
+    }
+
+    private void ReplaceConfig(string source)
+    {
+        var temporaryConfig = _configPath + ".restore-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.Copy(source, temporaryConfig);
+            File.Move(temporaryConfig, _configPath, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temporaryConfig);
         }
     }
 }

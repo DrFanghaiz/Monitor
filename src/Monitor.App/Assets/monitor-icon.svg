@@ -1,27 +1,59 @@
-<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Sentinel · Fold</title>
   <defs>
-    <linearGradient id="bg" x1="220" y1="104" x2="804" y2="920" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#5C8DFF"/>
-      <stop offset="0.52" stop-color="#2F75FF"/>
-      <stop offset="1" stop-color="#0D4ED8"/>
+    <linearGradient id="crown" gradientUnits="userSpaceOnUse" x1="177" y1="359" x2="842" y2="42">
+      <stop offset="0" stop-color="#0646d9"/>
+      <stop offset="0.26" stop-color="#057ff0"/>
+      <stop offset="0.65" stop-color="#08c2f2"/>
+      <stop offset="1" stop-color="#4ce2ef"/>
     </linearGradient>
-    <linearGradient id="shine" x1="268" y1="132" x2="760" y2="620" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.42"/>
-      <stop offset="0.48" stop-color="#FFFFFF" stop-opacity="0.08"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    <linearGradient id="tail" gradientUnits="userSpaceOnUse" x1="142" y1="345" x2="852" y2="53">
+      <stop offset="0" stop-color="#2114a2"/>
+      <stop offset="0.29" stop-color="#283dd9"/>
+      <stop offset="0.64" stop-color="#215df7"/>
+      <stop offset="1" stop-color="#179fff"/>
     </linearGradient>
-    <filter id="softShadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="28" stdDeviation="34" flood-color="#0D2F7E" flood-opacity="0.28"/>
-    </filter>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="240" y1="309" x2="761" y2="728">
+      <stop offset="0" stop-color="#081f86"/>
+      <stop offset="0.16" stop-color="#0739b1"/>
+      <stop offset="0.36" stop-color="#0867eb"/>
+      <stop offset="0.51" stop-color="#248dff"/>
+      <stop offset="0.68" stop-color="#185ff3"/>
+      <stop offset="0.88" stop-color="#202ab4"/>
+      <stop offset="1" stop-color="#18118f"/>
+    </linearGradient>
+    <linearGradient id="light" gradientUnits="userSpaceOnUse" x1="260" y1="327" x2="629" y2="97">
+      <stop offset="0" stop-color="#dbfcff" stop-opacity="0"/>
+      <stop offset="0.54" stop-color="#aafcff" stop-opacity="0.23"/>
+      <stop offset="1" stop-color="#d3ffff" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="reflection" gradientUnits="userSpaceOnUse" x1="146" y1="287" x2="769" y2="101">
+      <stop offset="0" stop-color="#86aaff" stop-opacity="0"/>
+      <stop offset="0.45" stop-color="#56b6ff" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#87efff" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="edge" gradientUnits="userSpaceOnUse" x1="150" y1="70" x2="218" y2="362">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.56"/>
+      <stop offset="0.45" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#cdf9ff" stop-opacity="0.26"/>
+    </linearGradient>
+    <clipPath id="cut"><path d="M114 424C114 369 135 325 180 278L333 121Q387 65 470 65H857C907 65 924 103 891 138L749 285Q702 334 629 334H342C196 334 114 352 114 424Z"/></clipPath>
   </defs>
-  <rect x="64" y="64" width="896" height="896" rx="214" fill="url(#bg)"/>
-  <path d="M216 152C352 96 646 102 794 226C660 176 400 168 238 262C214 231 205 188 216 152Z" fill="url(#shine)"/>
-  <g filter="url(#softShadow)">
-    <rect x="266" y="278" width="492" height="326" rx="56" fill="none" stroke="#F8FBFF" stroke-width="48"/>
-    <path d="M512 620V718" stroke="#F8FBFF" stroke-width="48" stroke-linecap="round"/>
-    <path d="M398 746H626" stroke="#F8FBFF" stroke-width="48" stroke-linecap="round"/>
+  <g>
+    <path d="M114 424C114 343 201 301 294 292L835 515C883 535 910 561 910 600C910 681 823 723 730 732L189 509C141 489 114 463 114 424Z" fill="url(#fold)" />
+  <g>
+    <path d="M114 424C114 369 135 325 180 278L333 121Q387 65 470 65H857C907 65 924 103 891 138L749 285Q702 334 629 334H342C196 334 114 352 114 424Z" fill="url(#crown)" />
+    <g clip-path="url(#cut)">
+    <path d="M75 442C202 197 543 334 872 64L961 58V470H75Z" fill="url(#light)" />
+      <path d="M114 424C114 369 135 325 180 278L333 121Q387 65 470 65H857C907 65 924 103 891 138L749 285Q702 334 629 334H342C196 334 114 352 114 424Z" stroke="url(#edge)" stroke-width="6"/>
+    </g>
   </g>
-  <circle cx="732" cy="304" r="86" fill="#EAFDF5"/>
-  <circle cx="732" cy="304" r="52" fill="#14A76C"/>
-  <circle cx="712" cy="282" r="16" fill="#FFFFFF" opacity="0.62"/>
+  <g transform="rotate(180 512 512)">
+    <path d="M114 424C114 369 135 325 180 278L333 121Q387 65 470 65H857C907 65 924 103 891 138L749 285Q702 334 629 334H342C196 334 114 352 114 424Z" fill="url(#tail)" />
+    <g clip-path="url(#cut)">
+    <path d="M75 442C202 197 543 334 872 64L961 58V470H75Z" fill="url(#reflection)" />
+      <path d="M114 424C114 369 135 325 180 278L333 121Q387 65 470 65H857C907 65 924 103 891 138L749 285Q702 334 629 334H342C196 334 114 352 114 424Z" stroke="url(#edge)" stroke-width="6"/>
+    </g>
+  </g>
+  </g>
 </svg>

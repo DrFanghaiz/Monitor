@@ -1,117 +1,102 @@
-@namespace Monitor.App.Components.Layout
+﻿@namespace Monitor.App.Components.Layout
 @inject StatusService StatusService
 @inject Services.TunnelService TunnelService
 @inject Infrastructure.Config.AppSettings AppSettings
-@inject IJSRuntime JS
 @using Monitor.App.Infrastructure.Security
 @implements IDisposable
 
-<aside class="sidebar">
-    <div class="brand">
-        <div class="brand-mark"><Icon Name="monitor" Size="18" /></div>
-        <div>
-            <div class="brand-name">Monitor</div>
-            <div class="brand-sub">公用机占用控制台</div>
-        </div>
+<sentinel-rail class="desktop-rail" role="navigation" aria-label="主导航">
+    <div class="rail-brand">
+        <img src="icons/sentinel.png" alt="" width="28" height="28" />
+        <strong>Sentinel</strong>
+        <button type="button" id="rail-toggle" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏"><Icon Name="panel" Size="17" /></button>
     </div>
-
-    <div class="nav-group">
-        <div class="nav-label">监控</div>
+    <div class="rail-group">
         @foreach (var item in _monitorNav)
         {
-            <NavLink href="@item.Href" class="nav-item" ActiveClass="active"
+            <NavLink href="@item.Href" class="rail-item" ActiveClass="active"
                      Match="@item.Match" title="@item.Label" aria-label="@item.Label">
-                <span class="nav-ico"><Icon Name="@item.Icon" Size="18" /></span>
-                <span class="nav-text">@item.Label</span>
+                <span class="rail-icon"><Icon Name="@item.Icon" Size="18" /></span>
+                <span class="rail-text">@item.Label</span>
             </NavLink>
         }
     </div>
-
-    <div class="nav-group">
-        <div class="nav-label">管理</div>
+    <div class="rail-sep" aria-hidden="true"></div>
+    <div class="rail-group">
         @foreach (var item in _adminNav)
         {
-            <NavLink href="@item.Href" class="nav-item" ActiveClass="active"
+            <NavLink href="@item.Href" class="rail-item" ActiveClass="active"
                      Match="@item.Match" title="@item.Label" aria-label="@item.Label">
-                <span class="nav-ico"><Icon Name="@item.Icon" Size="18" /></span>
-                <span class="nav-text">@item.Label</span>
+                <span class="rail-icon"><Icon Name="@item.Icon" Size="18" /></span>
+                <span class="rail-text">@item.Label</span>
             </NavLink>
         }
+        <NavLink href="/settings" class="rail-item" ActiveClass="active" title="设置" aria-label="设置">
+            <span class="rail-icon"><Icon Name="settings" Size="18" /></span>
+            <span class="rail-text">设置</span>
+        </NavLink>
     </div>
 
-    <div class="side-spacer"></div>
-
-    <div class="side-status">
-        <div class="ss-top">
-            <span class="status-dot @_statusClass"></span>
-            <span>@_statusText</span>
-        </div>
-        <div class="ss-grid">
-            <span>公网</span><b class="@_publicClass">@_publicText</b>
-            <span>计算</span><b class="@(_computeBusy ? "warning" : "ok")">@(_computeBusy ? "运行中" : "空闲")</b>
-            <span>登记码</span><b class="@_registerClass">@_registerText</b>
-            @if (_isRemote && !string.IsNullOrWhiteSpace(_remoteType))
-            {
-                <span>远程</span><b class="danger">@_remoteType</b>
-            }
-        </div>
+    <div class="rail-bottom">
+        <details class="rail-system">
+            <summary title="@($"{Environment.MachineName} · 公网{_publicText} · {_statusText}")">
+                <i class="pulse-dot @_publicClass" aria-hidden="true"></i>
+                <span class="rail-text"><strong>@Environment.MachineName</strong>
+                    <small>公网@_publicText</small>
+                </span>
+                <Icon Name="right" Size="14" />
+            </summary>
+            <div class="rail-popup" title="@_statusNote">
+                <strong>@_statusText</strong>
+                <div>公网 <b class="@_publicClass" title="@_publicUrl">@_publicText</b></div>
+                <div>计算 <b class="@_computeClass">@Ui.StatusPresentation.ComputeLabel(_computeStatus)</b></div>
+                @if (_isRemote && !string.IsNullOrWhiteSpace(_remoteType))
+                {
+                    <div>远程 <b class="danger">@_remoteType</b></div>
+                }
+            </div>
+        </details>
     </div>
-
-    <div class="side-tools">
-        <div class="seg seg-theme">
-            <button type="button" data-t="light" @onclick='() => SetTheme("light")'>浅色</button>
-            <button type="button" data-t="dark" @onclick='() => SetTheme("dark")'>深色</button>
-        </div>
-        <div class="seg seg-density">
-            <button type="button" data-d="comfortable" @onclick='() => SetDensity("comfortable")'>标准</button>
-            <button type="button" data-d="compact" @onclick='() => SetDensity("compact")'>紧凑</button>
-        </div>
-    </div>
-</aside>
+</sentinel-rail>
 
 @code {
-    private string _statusClass = "idle";
     private string _statusText = "空闲";
     private string? _statusNote;
+    private string? _publicUrl;
     private bool _isRemote;
     private string? _remoteType;
-    private bool _computeBusy;
-    private string? _computeSummary;
-    private string _publicText = "\u672a\u8fde\u63a5";
-    private string _publicClass = "warning";
-    private string _registerText = "\u7f3a\u5931";
-    private string _registerClass = "warning";
-    private Timer? _timer;
+    private string _computeStatus = "unknown";
+    private string _computeClass = "warning";
+    private string _publicText = "未开启";
+    private string _publicClass = "";
+    private Ui.ConsoleRefreshTimer? _timer;
 
     private readonly (string Href, string Label, string Icon, NavLinkMatch Match)[] _monitorNav =
     {
         ("/", "控制台", "dashboard", NavLinkMatch.All),
-        ("/timer", "计时", "timer", NavLinkMatch.Prefix),
-        ("/reservation", "预约", "calendar", NavLinkMatch.Prefix),
+        ("/history", "历史记录", "history", NavLinkMatch.Prefix),
         ("/statistics", "统计", "chart", NavLinkMatch.Prefix),
     };
 
     private readonly (string Href, string Label, string Icon, NavLinkMatch Match)[] _adminNav =
     {
-        ("/history", "历史记录", "history", NavLinkMatch.Prefix),
-        ("/settings", "设置", "settings", NavLinkMatch.Prefix),
+        ("/members", "成员与设备", "users", NavLinkMatch.Prefix),
     };
 
     protected override void OnInitialized()
     {
         RefreshStatus();
-        _timer = new Timer(_ =>
+        _timer = new Ui.ConsoleRefreshTimer(5, () => InvokeAsync(() =>
         {
-            InvokeAsync(() =>
-            {
-                RefreshStatus();
-                StateHasChanged();
-            });
-        }, null, 3000, 3000);
+            if (Monitor.App.App.IsUserResizing) return;
+            var before = VisibleStatus;
+            RefreshStatus();
+            if (before != VisibleStatus) StateHasChanged();
+        }));
     }
 
-    private async Task SetTheme(string theme) => await JS.InvokeVoidAsync("monitorSetTheme", theme);
-    private async Task SetDensity(string density) => await JS.InvokeVoidAsync("monitorSetDensity", density);
+    private (string, string?, bool, string?, string, string, string, string?) VisibleStatus =>
+        (_statusText, _statusNote, _isRemote, _remoteType, _computeStatus, _publicText, _publicClass, _publicUrl);
 
     private void RefreshStatus()
     {
@@ -119,76 +104,36 @@
         var tunnel = TunnelService.GetStatus();
         _isRemote = status.IsRemote;
         _remoteType = status.RemoteType;
-        _computeBusy = status.ComputeBusy;
-        _computeSummary = status.ComputeSummary;
+        _computeStatus = status.ComputeStatus;
+        _computeClass = _computeStatus switch
+        {
+            "idle" => "ok",
+            "error" => "danger",
+            _ => "warning"
+        };
 
-        if (status.Status == "error")
-        {
-            _statusClass = "error";
-            _statusText = "检测异常";
-            _statusNote = status.ErrorMessage;
-        }
-        else if (status.ComputeBusy)
-        {
-            _statusClass = "computing";
-            _statusText = "正在计算";
-            _statusNote = status.ComputeSummary;
-        }
-        else if (status.Status == "disabled")
-        {
-            _statusClass = "unknown";
-            _statusText = "检测已关闭";
-            _statusNote = "远程检测未开启";
-        }
-        else if (status.Status is "initializing" or "unknown")
-        {
-            _statusClass = "remote_controlled";
-            _statusText = "疑似占用";
-            _statusNote = "检测状态未知，按占用处理";
-        }
-        else if (_isRemote)
-        {
-            _statusClass = "remote_controlled";
-            _statusText = status.Conflict ? "控制冲突" : "远程占用";
-        }
-        else if (status.IsTiming)
-        {
-            _statusClass = "in_use";
-            _statusText = $"使用中 · {status.CurrentUser}";
-        }
-        else
-        {
-            _statusClass = "idle";
-            _statusText = "空闲";
-            _statusNote = null;
-        }
+        // 4.7.19：文案/配色改由 Ui.StatusPresentation 统一提供（标题栏用的是同一份），
+        // 并且 unknown 不再等同于“疑似占用”。
+        var look = Ui.StatusPresentation.For(status.Status, status.ComputeBusy, _isRemote,
+            status.Conflict, status.IsTiming, status.CurrentUser, status.ErrorMessage, status.ComputeSummary, _computeStatus);
+        _statusText = look.Text;
+        _statusNote = look.Note;
 
-        if (tunnel.PublicReady && !string.IsNullOrWhiteSpace(tunnel.PublicUrl))
+        (_publicText, _publicClass, _publicUrl) = tunnel.HealthState switch
         {
-            _publicText = "\u5df2\u8fde\u63a5";
-            _publicClass = "ok";
-        }
-        else if (!string.IsNullOrWhiteSpace(tunnel.Error))
-        {
-            _publicText = "\u5f02\u5e38";
-            _publicClass = "danger";
-        }
-        else
-        {
-            _publicText = "\u672a\u8fde\u63a5";
-            _publicClass = "warning";
-        }
-
-        if (!PasswordManager.HasOperatorRegistrationKey(AppSettings))
-        {
-            _registerText = "\u7f3a\u5931";
-            _registerClass = "warning";
-        }
-        else
-        {
-            _registerText = "\u6b63\u5e38";
-            _registerClass = "ok";
-        }
+            "connected" => ("已连通", "ok", tunnel.PublicUrl),
+            "rechecking" => ("复查中", "warning", tunnel.PublicUrl ?? tunnel.LastVerifiedUrl ?? tunnel.ConfiguredUrl),
+            "tunnel_up_probe_failed" => (tunnel.FailureCategory switch
+            {
+                "dns_failed" => "DNS 失败",
+                "tls_failed" => "TLS 失败",
+                "connect_timeout" or "probe_timeout" => "回测超时",
+                _ => "回测失败"
+            }, "warning", tunnel.LastVerifiedUrl ?? tunnel.ConfiguredUrl),
+            "starting" => ("连接中", "", tunnel.ConfiguredUrl),
+            "error" => ("异常", "danger", tunnel.ConfiguredUrl),
+            _ => ("未开启", "", null)
+        };
     }
 
     public void Dispose() => _timer?.Dispose();

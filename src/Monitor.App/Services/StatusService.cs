@@ -1,58 +1,49 @@
-using Monitor.App.Models;
-using Monitor.App.Repositories;
+﻿using Monitor.App.Models;
 
 namespace Monitor.App.Services;
 
 public class StatusService
 {
-    private readonly TimerService _timer;
     private readonly RemoteMonitorService _remoteMonitor;
     private readonly ComputeMonitorService _computeMonitor;
-    private readonly IUsageRepository _usageRepo;
-    private readonly IReservationRepository _reservationRepo;
+    private readonly Infrastructure.Config.AppSettings _settings;
+    private int _remoteExpired;
+    private int _computeExpired;
 
-    public StatusService(TimerService timer, RemoteMonitorService remoteMonitor,
-        ComputeMonitorService computeMonitor,
-        IUsageRepository usageRepo, IReservationRepository reservationRepo)
+    public StatusService(RemoteMonitorService remoteMonitor,
+        ComputeMonitorService computeMonitor, Infrastructure.Config.AppSettings settings)
     {
-        _timer = timer;
         _remoteMonitor = remoteMonitor;
         _computeMonitor = computeMonitor;
-        _usageRepo = usageRepo;
-        _reservationRepo = reservationRepo;
+        _settings = settings;
     }
 
-    public AppStatus GetFullStatus()
+    public AppStatus GetFullStatus() => ReadStatus(includeProcesses: true);
+
+    internal AppStatus GetSummaryStatus() => ReadStatus(includeProcesses: false);
+
+    internal AppStatus GetPublicSnapshot() =>
+        ReadStatus(_settings.PublishComputeDetails || _settings.PublishOperatorNames);
+
+    private AppStatus ReadStatus(bool includeProcesses)
     {
-        var timerState = _timer.GetState();
-        var remoteStatus = _remoteMonitor.GetStatus();
-        var compute = _computeMonitor.GetStatus();
+        var (remoteStatus, compute) = ReadSnapshots(includeProcesses);
 
-        // 状态优先级：error > computing > remote_controlled >（检测未知/未就绪按占用）> 检测已关闭 > in_use > idle
-        // 失败即安全：检测状态未知或未完成首次扫描时，一律按"占用"保守处理，
-        // 宁可让人多确认一次，也不要把"其实不确定"显示成"可连接"。
-        string computerStatus;
-        if (remoteStatus.Status == "error") computerStatus = "error";
-        else if (compute.IsBusy) computerStatus = "computing";
-        else if (remoteStatus.IsRemote) computerStatus = "remote_controlled";
-        else if (remoteStatus.Status is "unknown" or "initializing") computerStatus = "remote_controlled";
-        else if (remoteStatus.Status == "disabled") computerStatus = "unknown";
-        else if (timerState.IsRunning) computerStatus = "in_use";
-        else computerStatus = "idle";
-
-        var todayStr = DateTime.Now.ToString("yyyy-MM-dd");
+        var computerStatus = remoteStatus.Status == "error" || compute.Status == "error"
+            ? "error"
+            : ConnectionState.Evaluate(remoteStatus.Status, remoteStatus.IsRemote, compute.Status, compute.IsBusy) switch
+            {
+                "remote_and_compute" or "remote" => "remote_controlled",
+                "compute" => "computing",
+                "ready" => "idle",
+                _ => "unknown"
+            };
 
         return new AppStatus
         {
             Timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
             ComputerStatus = computerStatus,
-            LocalUse = new LocalUseInfo
-            {
-                CurrentUser = timerState.CurrentUser,
-                StartTime = timerState.StartTime,
-                ElapsedSeconds = timerState.ElapsedSeconds,
-                ElapsedFormatted = timerState.ElapsedFormatted
-            },
+            LocalUse = new LocalUseInfo(),
             RemoteControl = new RemoteControlInfo
             {
                 IsRemote = remoteStatus.IsRemote,
@@ -64,35 +55,82 @@ public class StatusService
                 Source = remoteStatus.Source,
                 Confidence = remoteStatus.Confidence,
                 OperatorName = remoteStatus.OperatorName,
+                PeerDeviceId = remoteStatus.PeerDeviceId,
+                PeerDeviceName = remoteStatus.PeerDeviceName,
+                PeerPlatform = remoteStatus.PeerPlatform,
+                UuAccountSuffix = remoteStatus.UuAccountSuffix,
+                PeerIp = remoteStatus.PeerIp,
+                OperatorSource = remoteStatus.OperatorSource,
+                PeerConfidence = remoteStatus.PeerConfidence,
+                PeerSource = remoteStatus.PeerSource,
                 LastSeenAt = remoteStatus.LastSeenAt,
+                SampledAtTick = remoteStatus.SampledAtTick,
+                LastSuccessfulSampleAt = remoteStatus.LastSuccessfulSampleAt,
+                HasConfirmedDevice = remoteStatus.HasConfirmedDevice,
+                ActiveSessionId = remoteStatus.ActiveSessionId,
                 ErrorMessage = remoteStatus.ErrorMessage,
                 MatchedSignals = remoteStatus.MatchedSignals,
+                SunloginAgentStatus = remoteStatus.SunloginAgentStatus,
                 Message = remoteStatus.Message,
                 RunningTools = remoteStatus.RunningTools,
                 ActiveToolCount = remoteStatus.ActiveToolCount,
-                Conflict = remoteStatus.Conflict
+                Conflict = remoteStatus.Conflict,
+                IdentityPending = remoteStatus.IdentityPending
             },
             Compute = compute,
-            TodayRecords = _usageRepo.GetTodayRecords(),
-            TodayReservations = _reservationRepo.GetTodayReservations(todayStr)
+            TodayRecords = new()
         };
+    }
+
+    private (RemoteControlStatus Remote, ComputeInfo Compute) ReadSnapshots(bool includeProcesses)
+    {
+        var remote = _remoteMonitor.GetStatus(includeProvisional: true);
+        var compute = includeProcesses ? _computeMonitor.GetStatus() : _computeMonitor.GetSummary();
+        var now = Environment.TickCount64;
+        bool remoteExpired = remote.Status is "idle" or "occupied"
+            && ConnectionState.SampleExpired(remote.SampledAtTick, now, _settings.RemoteMonitorInterval);
+        if (Interlocked.Exchange(ref _remoteExpired, remoteExpired ? 1 : 0) == 0 && remoteExpired)
+            Serilog.Log.Warning("Remote monitoring sample expired");
+        if (remoteExpired)
+        {
+            remote.Status = "stale";
+            remote.IsRemote = false;
+            remote.Conflict = false;
+            remote.IdentityPending = false;
+            remote.Message = "远控监测数据已过期";
+        }
+
+        bool computeExpired = compute.Status is "idle" or "busy"
+            && ConnectionState.SampleExpired(compute.SampledAtTick, now, _settings.ComputeMonitorInterval);
+        if (Interlocked.Exchange(ref _computeExpired, computeExpired ? 1 : 0) == 0 && computeExpired)
+            Serilog.Log.Warning("Compute monitoring sample expired");
+        if (computeExpired)
+        {
+            compute.Status = "stale";
+            compute.IsBusy = false;
+        }
+
+        return (remote, compute);
     }
 
     public SidebarStatus GetSidebarStatus()
     {
-        var remoteStatus = _remoteMonitor.GetStatus();
-        var compute = _computeMonitor.GetStatus();
+        var (remoteStatus, compute) = ReadSnapshots(includeProcesses: false);
         return new SidebarStatus
         {
-            IsTiming = _timer.IsRunning,
-            CurrentUser = _timer.IsRunning ? _timer.CurrentUserName : null,
+            IsTiming = false,
+            CurrentUser = null,
             IsRemote = remoteStatus.IsRemote,
             RemoteType = remoteStatus.RemoteType,
+            PeerDeviceName = remoteStatus.PeerDeviceName,
+            OperatorName = remoteStatus.OperatorName,
+            OperatorSource = remoteStatus.OperatorSource,
             Status = remoteStatus.Status,
             ErrorMessage = remoteStatus.ErrorMessage,
             ComputeBusy = compute.IsBusy,
+            ComputeStatus = compute.Status,
             ComputeSummary = compute.IsBusy
-                ? (compute.ProcessCount > 0 ? $"{compute.ProcessCount} 个计算任务" : "CPU 高负载")
+                ? (compute.ProcessCount > 0 ? $"{compute.ProcessCount} 个计算进程" : "计算运行中")
                 : null,
             Conflict = remoteStatus.Conflict
         };

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Sentinel.BootHost</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Monitor.App/Monitor.App.csproj" />
+    <Compile Include="../Monitor.App/Infrastructure/Security/BootSecret.cs" Link="BootSecret.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,404 @@
+<Window x:Class="Monitor.App.MiniStatusWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Sentinel HUD"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        ResizeMode="NoResize"
+        SizeToContent="Manual"
+        WindowStartupLocation="Manual"
+        SnapsToDevicePixels="True"
+        UseLayoutRounding="True"
+        FontFamily="Microsoft YaHei UI, Segoe UI Variable Text, Segoe UI"
+        FontSize="13">
+    <Window.Resources>
+        <Style x:Key="CapsuleToggle" TargetType="Button">
+            <Setter Property="Width" Value="22" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="Foreground" Value="{DynamicResource CapsuleMuted}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Chrome"
+                                CornerRadius="11"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource CapsuleActionHover}" />
+                                <Setter Property="Foreground" Value="{DynamicResource CapsuleText}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource CapsuleFocusRing}" />
+                                <Setter Property="Foreground" Value="{DynamicResource CapsuleText}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Chrome" Property="Opacity" Value="0.72" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DetailGroup" TargetType="Border">
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Background" Value="{DynamicResource CapsuleGroupFill}" />
+            <Setter Property="Padding" Value="10,8" />
+        </Style>
+
+        <Style x:Key="GroupCaption" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Foreground" Value="{DynamicResource CapsuleMuted}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Language" Value="zh-CN" />
+            <Setter Property="TextOptions.TextFormattingMode" Value="Display" />
+        </Style>
+
+        <Style x:Key="DetailValue" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="{DynamicResource CapsuleText}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Language" Value="zh-CN" />
+            <Setter Property="TextOptions.TextFormattingMode" Value="Display" />
+        </Style>
+    </Window.Resources>
+
+    <!-- 外留边距承载克制柔和的投影，且 32 + 8 + 8 = 48 DIP 在 100%/125%/150%/175%/200% 缩放下均为偶数像素 -->
+    <Grid x:Name="WindowRoot" Margin="8,4,8,12" HorizontalAlignment="Left" VerticalAlignment="Top">
+        <Grid x:Name="CapsuleHost" MinWidth="32" MinHeight="32" HorizontalAlignment="Left" VerticalAlignment="Top">
+            <!-- 唯一连续形变的灵动胶囊表面：红点、事件提醒、悬停摘要、展开详情共用同一轮廓 -->
+            <Border x:Name="CapsuleSurface"
+                    Width="16"
+                    Height="16"
+                    CornerRadius="16"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    Background="{DynamicResource CapsuleSurface}"
+                    BorderBrush="{DynamicResource CapsuleEdge}"
+                    BorderThickness="1">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="CapsuleTransform" X="8" Y="8" />
+                </Border.RenderTransform>
+                <Border.Effect>
+                    <DropShadowEffect x:Name="CapsuleShadow"
+                                      BlurRadius="10"
+                                      ShadowDepth="2"
+                                      Direction="270"
+                                      Opacity="0.16"
+                                      Color="#0F172A" />
+                </Border.Effect>
+            </Border>
+
+            <!-- 内容严格按 16px 圆角几何裁切在形变轮廓内，避免转场出现直角切边 -->
+            <Grid x:Name="CapsuleClip"
+                  Width="{Binding Width, ElementName=CapsuleSurface}"
+                  Height="{Binding Height, ElementName=CapsuleSurface}"
+                  HorizontalAlignment="Left"
+                  VerticalAlignment="Top">
+                <Grid.RenderTransform>
+                    <TranslateTransform X="{Binding X, ElementName=CapsuleTransform}"
+                                        Y="{Binding Y, ElementName=CapsuleTransform}" />
+                </Grid.RenderTransform>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="32" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- Row 0: 头部摘要/事件行（使用受约束 Grid 列，长名称仅截断自身、永不挤掉时长或箭头） -->
+                <Grid x:Name="HeaderRow" Height="32" VerticalAlignment="Top">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="30" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border x:Name="HeaderHitArea"
+                            Grid.ColumnSpan="2"
+                            Background="Transparent"
+                            Cursor="Hand"
+                            AutomationProperties.Name="Sentinel 状态摘要" />
+
+                    <Grid x:Name="HeaderTextCluster"
+                          Grid.Column="1"
+                          HorizontalAlignment="Left"
+                          VerticalAlignment="Center"
+                          FlowDirection="LeftToRight"
+                          IsHitTestVisible="False"
+                          Visibility="Collapsed"
+                          Opacity="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock x:Name="SummaryPrimaryText"
+                                   Grid.Column="0"
+                                   FontSize="14"
+                                   FontWeight="Medium"
+                                   FontFamily="Microsoft YaHei UI, Segoe UI"
+                                   Language="zh-CN"
+                                   TextOptions.TextFormattingMode="Display"
+                                   Foreground="{DynamicResource CapsuleText}"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
+                                   AutomationProperties.LiveSetting="Polite" />
+
+                        <StackPanel x:Name="SummaryDurationGroup"
+                                    Grid.Column="1"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Center"
+                                    Visibility="Collapsed">
+                            <TextBlock Text=" · "
+                                       FontSize="14"
+                                       FontWeight="Medium"
+                                       FontFamily="Microsoft YaHei UI, Segoe UI"
+                                       Foreground="{DynamicResource CapsuleMuted}"
+                                       VerticalAlignment="Center" />
+                            <TextBlock x:Name="SummaryDurationText"
+                                       FontSize="14"
+                                       FontWeight="Medium"
+                                       FontFamily="Microsoft YaHei UI, Segoe UI"
+                                       Language="zh-CN"
+                                       TextOptions.TextFormattingMode="Display"
+                                       Foreground="{DynamicResource CapsuleText}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="SummarySecondaryGroup"
+                                    Grid.Column="2"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Center"
+                                    Visibility="Collapsed">
+                            <Border x:Name="SummarySeparator"
+                                    Width="1"
+                                    Height="12"
+                                    Margin="8,1,8,0"
+                                    Background="{DynamicResource CapsuleDivider}" />
+                            <TextBlock x:Name="SummarySecondaryText"
+                                       FontSize="12.5"
+                                       FontWeight="Medium"
+                                       FontFamily="Microsoft YaHei UI, Segoe UI"
+                                       Language="zh-CN"
+                                       TextOptions.TextFormattingMode="Display"
+                                       Foreground="{DynamicResource CapsuleSecondaryText}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Button x:Name="ToggleChevronButton"
+                            Grid.Column="2"
+                            Margin="4,0,6,0"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource CapsuleToggle}"
+                            Visibility="Collapsed"
+                            Opacity="0"
+                            Click="OnToggleChevronClick"
+                            ToolTip="展开详情"
+                            AutomationProperties.Name="展开或收起详情">
+                        <Path x:Name="ChevronGlyph"
+                              Width="8"
+                              Height="5"
+                              Data="M 0.75,0.75 L 4,4 L 7.25,0.75"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="1.5"
+                              StrokeStartLineCap="Round"
+                              StrokeEndLineCap="Round"
+                              StrokeLineJoin="Round"
+                              RenderTransformOrigin="0.5,0.5">
+                            <Path.RenderTransform>
+                                <RotateTransform x:Name="ChevronRotation" Angle="0" />
+                            </Path.RenderTransform>
+                        </Path>
+                    </Button>
+                </Grid>
+
+                <!-- Row 1: 详情区域（在同一胶囊表面内向下展开，强制 LeftToRight） -->
+                <Border x:Name="DetailContainer"
+                        Grid.Row="1"
+                        HorizontalAlignment="Left"
+                        FlowDirection="LeftToRight"
+                        Visibility="Collapsed"
+                        Opacity="0">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="DetailTransform" Y="0" />
+                    </Border.RenderTransform>
+                    <StackPanel x:Name="DetailStack">
+                        <Border Height="1"
+                                Margin="12,0"
+                                Background="{DynamicResource CapsuleDivider}" />
+                        <StackPanel Margin="12,9,12,12">
+                            <!-- 第一组：远控（工具、使用人或识别状态、精确连接时长） -->
+                            <Border x:Name="RemoteGroup" Style="{StaticResource DetailGroup}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+
+                                    <DockPanel Grid.Row="0" Grid.Column="0" LastChildFill="True">
+                                        <TextBlock Text="远控"
+                                                   DockPanel.Dock="Left"
+                                                   Margin="0,0,8,0"
+                                                   Style="{StaticResource GroupCaption}" />
+                                        <Border x:Name="RemoteToolBadge"
+                                                DockPanel.Dock="Left"
+                                                CornerRadius="5"
+                                                Padding="6,1.5"
+                                                Margin="0,0,7,0"
+                                                VerticalAlignment="Center"
+                                                Background="{DynamicResource CapsuleTagFill}"
+                                                Visibility="Collapsed">
+                                            <TextBlock x:Name="RemoteToolText"
+                                                       FontSize="11.5"
+                                                       FontWeight="Medium"
+                                                       Foreground="{DynamicResource CapsuleSecondary}"
+                                                       Language="zh-CN"
+                                                       TextOptions.TextFormattingMode="Display" />
+                                        </Border>
+                                        <TextBlock x:Name="RemoteOperatorText"
+                                                   FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   Style="{StaticResource DetailValue}" />
+                                    </DockPanel>
+
+                                    <TextBlock x:Name="RemoteDurationText"
+                                               Grid.Row="0"
+                                               Grid.Column="1"
+                                               Margin="12,0,0,0"
+                                               FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                               FontWeight="SemiBold"
+                                               Typography.NumeralAlignment="Tabular"
+                                               Style="{StaticResource DetailValue}"
+                                               Visibility="Collapsed" />
+
+                                    <TextBlock x:Name="RemoteNoteText"
+                                               Grid.Row="1"
+                                               Grid.ColumnSpan="2"
+                                               Margin="0,4,0,0"
+                                               FontSize="11.5"
+                                               Foreground="{DynamicResource CapsuleMuted}"
+                                               Language="zh-CN"
+                                               TextOptions.TextFormattingMode="Display"
+                                               TextWrapping="Wrap"
+                                               Visibility="Collapsed" />
+                                </Grid>
+                            </Border>
+
+                            <!-- 第二组：计算（任务数、CPU、内存） -->
+                            <Border x:Name="ComputeGroup"
+                                    Margin="0,6,0,0"
+                                    Style="{StaticResource DetailGroup}">
+                                <StackPanel>
+                                    <DockPanel LastChildFill="True">
+                                        <TextBlock Text="计算"
+                                                   DockPanel.Dock="Left"
+                                                   Margin="0,0,8,0"
+                                                   Style="{StaticResource GroupCaption}" />
+                                        <TextBlock x:Name="ComputeSummaryText"
+                                                   FontSize="12.5"
+                                                   FontWeight="Medium"
+                                                   Typography.NumeralAlignment="Tabular"
+                                                   TextWrapping="Wrap"
+                                                   Style="{StaticResource DetailValue}" />
+                                    </DockPanel>
+                                    <TextBlock x:Name="ComputeNoteText"
+                                               Margin="0,4,0,0"
+                                               FontSize="11.5"
+                                               Foreground="{DynamicResource CapsuleMuted}"
+                                               Language="zh-CN"
+                                               TextOptions.TextFormattingMode="Display"
+                                               TextWrapping="Wrap"
+                                               Visibility="Collapsed" />
+                                </StackPanel>
+                            </Border>
+
+                            <!-- 协调提示：仅在需要协调的状态展示 -->
+                            <DockPanel x:Name="GuidanceRow"
+                                       Margin="2,8,2,0"
+                                       Visibility="Collapsed">
+                                <TextBlock x:Name="LinkText"
+                                           DockPanel.Dock="Right"
+                                           Margin="10,0,0,0"
+                                           FontSize="12"
+                                           VerticalAlignment="Center"
+                                           Visibility="Collapsed">
+                                    <Hyperlink x:Name="CoordinationLink"
+                                               Foreground="{DynamicResource CapsuleAccent}"
+                                               TextDecorations="None"
+                                               RequestNavigate="OpenCoordination">团队协调</Hyperlink>
+                                </TextBlock>
+                                <Border x:Name="GuidanceStatusBadge"
+                                        DockPanel.Dock="Left"
+                                        CornerRadius="5"
+                                        Padding="6,1.5"
+                                        Margin="0,0,7,0"
+                                        VerticalAlignment="Center"
+                                        Background="{DynamicResource CapsuleDangerFill}"
+                                        Visibility="Collapsed">
+                                    <TextBlock x:Name="GuidanceStatusText"
+                                               FontSize="11.5"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource CapsuleDangerText}"
+                                               Language="zh-CN"
+                                               TextOptions.TextFormattingMode="Display" />
+                                </Border>
+                                <TextBlock x:Name="GuidanceText"
+                                           FontSize="12"
+                                           Foreground="{DynamicResource CapsuleMuted}"
+                                           Language="zh-CN"
+                                           TextOptions.TextFormattingMode="Display"
+                                           TextWrapping="Wrap"
+                                           VerticalAlignment="Center" />
+                            </DockPanel>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- 固定锚点红点（始终位于 (16, 16) 中心，兼作静置红点点击/拖动热区） -->
+            <Grid x:Name="DotChrome"
+                  Width="32"
+                  Height="32"
+                  HorizontalAlignment="Left"
+                  VerticalAlignment="Top"
+                  Background="Transparent"
+                  Cursor="Hand"
+                  AutomationProperties.Name="Sentinel 状态圆点">
+                <Ellipse x:Name="DotOnly"
+                         Width="12"
+                         Height="12"
+                         HorizontalAlignment="Center"
+                         VerticalAlignment="Center"
+                         IsHitTestVisible="False" />
+                <Ellipse x:Name="ComputeDot"
+                         Width="7"
+                         Height="7"
+                         Margin="11,11,0,0"
+                         FlowDirection="LeftToRight"
+                         Stroke="{DynamicResource CapsuleSurface}"
+                         StrokeThickness="1.5"
+                         IsHitTestVisible="False"
+                         Visibility="Collapsed" />
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

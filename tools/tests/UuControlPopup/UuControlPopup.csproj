@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuConnectionObservation.cs" Link="Production/UuConnectionObservation.cs" />
+    <Using Include="System.IO" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuControlPopup.cs" Link="Production/UuControlPopup.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuControllerUi.cs" Link="Production/UuControllerUi.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuDeviceCatalog.cs" Link="Production/UuDeviceCatalog.cs" />
+  </ItemGroup>
+</Project>

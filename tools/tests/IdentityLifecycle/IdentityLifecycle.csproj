@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuConnectionObservation.cs" Link="Production/UuConnectionObservation.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuRestartIdentity.cs" Link="Production/UuRestartIdentity.cs" />
+    <Compile Include="Program.cs" />
+    <Compile Include="TestBoundaries.cs" />
+    <Compile Include="PopupFixture.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuUdpSnapshot.cs" Link="Production/UuUdpSnapshot.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/System/UuPeerNameCache.cs" Link="Production/UuPeerNameCache.cs" />
+    <Compile Include="../../../src/Monitor.App/Services/RemoteMonitorService.cs" Link="Production/RemoteMonitorService.cs" />
+    <Compile Include="../../../src/Monitor.App/Services/TimeFormat.cs" Link="Production/TimeFormat.cs" />
+    <Compile Include="../../../src/Monitor.App/Infrastructure/Config/MemberDeviceBinding.cs" Link="Production/MemberDeviceBinding.cs" />
+    <Compile Include="../../../src/Monitor.App/Repositories/IRemoteSessionRepository.cs" Link="Production/IRemoteSessionRepository.cs" />
+    <Compile Include="../../../src/Monitor.App/Models/RemoteSession.cs" Link="Production/RemoteSession.cs" />
+    <Compile Include="../../../src/Monitor.App/Models/HistoryPage.cs" Link="Production/HistoryPage.cs" />
+  </ItemGroup>
+</Project>

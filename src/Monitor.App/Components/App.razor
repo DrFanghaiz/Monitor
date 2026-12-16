@@ -2,7 +2,14 @@
 
 <Router AppAssembly="typeof(App).Assembly">
     <Found Context="routeData">
-        <RouteView RouteData="routeData" DefaultLayout="typeof(AppShell)"/>
+        @if (routeData.PageType == typeof(Pages.Dashboard))
+        {
+            <RouteView RouteData="routeData" DefaultLayout="typeof(AppShell)" />
+        }
+        else
+        {
+            <AdminPageGate @key="routeData.PageType" Route="routeData" />
+        }
     </Found>
     <NotFound>
         <PageTitle>Not Found</PageTitle>

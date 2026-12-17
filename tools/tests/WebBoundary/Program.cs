@@ -2016,10 +2016,8 @@ Check("desktop stop drains the web origin before releasing its lease",
     && desktopStop.IndexOf("ReleaseBootOrigin();", StringComparison.Ordinal) > drain);
 // 不运行生产安装器，此处核对升级的退出、备份与改写顺序。
 var nsi = File.ReadAllText(Path.Combine(args.Single(), "installer", "Monitor.nsi")).Replace("\r\n", "\n");
-var installSection = Regex.Match(nsi, @"(?ms)^Section ""-Sentinel"" SEC_MAIN
-(.*?)^SectionEnd$").Groups[1].Value;
-var uninstallSection = Regex.Match(nsi, @"(?ms)^Section ""Uninstall""
-(.*?)^SectionEnd$").Groups[1].Value;
+var installSection = Regex.Match(nsi, @"(?ms)^Section ""-Sentinel"" SEC_MAIN\n(.*?)^SectionEnd$").Groups[1].Value;
+var uninstallSection = Regex.Match(nsi, @"(?ms)^Section ""Uninstall""\n(.*?)^SectionEnd$").Groups[1].Value;
 var entry = File.ReadAllText(Path.Combine(args.Single(), "src", "Monitor.App", "EntryPoint.cs"));
 var installerExit = File.ReadAllText(Path.Combine(args.Single(), "src", "Monitor.App", "Infrastructure", "System", "InstallerDesktopExit.cs"));
 Check("upgrade requests a normal exit for the installed executable before taking the backup",
@@ -2053,8 +2051,7 @@ Check("uninstaller holds the desktop guard before clearing boot publication and 
     && !uninstallSection.Contains("taskkill") && nsi.Contains(@"Global\Sentinel.App.SingleInstance"));
 Check("finish-page launch runs the Web and monitoring checks for upgrades",
     nsi.Contains("!define MUI_FINISHPAGE_RUN_FUNCTION LaunchSentinel")
-    && Regex.IsMatch(nsi, @"(?ms)^Function LaunchSentinel
-.*?\$UpgradeInstall == ""1"".*?--verify-upgrade.*?^FunctionEnd$"));
+    && Regex.IsMatch(nsi, @"(?ms)^Function LaunchSentinel\n.*?\$UpgradeInstall == ""1"".*?--verify-upgrade.*?^FunctionEnd$"));
 string Function(string name) => Regex.Match(nsi, $@"(?ms)^Function {Regex.Escape(name)}\n(.*?)^FunctionEnd$").Groups[1].Value;
 Check("the options page presents and saves the two startup choices independently",
     nsi.Contains("Page custom InstallOptionsCreate SaveInstallOptions")
